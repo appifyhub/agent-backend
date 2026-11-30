@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: The Agent's user-facing API
   description: The user-facing parts of The Agent's API service (excluding system-level endpoints, chat completion, maintenance endpoints, etc.)
-  version: 5.43.1
+  version: 5.44.0
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -1067,10 +1067,10 @@ paths:
     post:
       summary: Send a notification to the owner
       description: >
-        Send a plain-text message to the owner's private chat, prefixed with `🖥️  [<identity>@<hostname>] `.
+        Send a text notification with optionally ordered attachments to the owner's private chat.
         The prefix uses the owner's platform handle (or platform ID) and the hostname from the CLI token.
         Without a platform the best private chat is used. The owner must have accepted the policies and be active (not on the waitlist).
-        Normal delivery billing applies, and the returned balance includes this delivery's charge.
+        Normal delivery billing applies per item, and the returned balance includes all delivery charges.
       operationId: notifyCliUser
       tags: [CLI]
       parameters:
@@ -1086,9 +1086,12 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/CliNotifyUserPayload"
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/CliNotifyUserUpload"
       responses:
         "200":
-          description: Message delivered successfully
+          description: The message or all attachments were delivered successfully
           content:
             application/json:
               schema:
@@ -1108,7 +1111,7 @@ paths:
         "422":
           description: >
             The message is empty or too long (error code 1046), the platform is not supported (error code 1019),
-            or the owner has insufficient credits (error code 1034)
+            the upload is invalid, unsupported or exceeds a limit, or the owner has insufficient credits (error code 1034)
           content:
             application/json:
               schema:
@@ -1124,11 +1127,10 @@ paths:
     post:
       summary: Send a notification to a chat
       description: >
-        Send a plain-text message to a chat the owner administers. In both private and group chats, the message is prefixed with
-        `🖥️  [<identity>@<hostname>] `, using the owner's platform handle (or platform ID) and the hostname from the CLI token.
-        Messages that exceed the platform's limit are cut at the end with an ellipsis, keeping the prefix whole.
+        Send a text notification with optional ordered attachments to a chat the owner administers.
+        Text notifications that exceed the platform's limit are cut at the end with an ellipsis, keeping the prefix whole.
         The owner must have accepted the policies and be active.
-        Normal delivery billing applies, and the returned balance includes this delivery's charge.
+        Normal delivery billing applies per item, and the returned balance includes all delivery charges.
       operationId: notifyCliChat
       tags: [CLI]
       parameters:
@@ -1144,9 +1146,12 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/CliNotifyChatPayload"
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/CliNotifyChatUpload"
       responses:
         "200":
-          description: Message delivered successfully
+          description: The message or all attachments were delivered successfully
           content:
             application/json:
               schema:
@@ -1166,7 +1171,7 @@ paths:
         "422":
           description: >
             The chat ID is malformed (error code 1030), the message is empty or too long (error code 1046),
-            or the owner has insufficient credits (error code 1034)
+            the upload is invalid, unsupported or exceeds a limit, or the owner has insufficient credits (error code 1034)
           content:
             application/json:
               schema:
@@ -2764,6 +2769,38 @@ components:
       required:
         - message
 
+    CliNotifyChatUpload:
+      type: object
+      description: >
+        Repeat the attachments part in delivery order.
+        Each file must be nonempty and at most 20 MiB; the combined file limit is 100 MiB.
+        Files must be supported by the destination. No separate text message is sent.
+      required:
+        - attachments
+        - message
+      properties:
+        attachments:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            type: string
+            format: binary
+        message:
+          type: string
+          description: >
+            Message used as the caption on the first attachment only. Send an empty string for no caption.
+
+    CliNotifyUserUpload:
+      allOf:
+        - $ref: "#/components/schemas/CliNotifyChatUpload"
+        - type: object
+          properties:
+            platform:
+              type: string
+              enum: [telegram, whatsapp]
+              description: Optional private chat platform. When omitted, the owner's best private chat is used.
+
     CliNotifyResponse:
       type: object
       properties:
@@ -2787,7 +2824,7 @@ components:
           type: number
           format: float
           nullable: false
-          description: Owner's credit balance after the delivery charge
+          description: Owner's credit balance after all delivery charges
       required:
         - chat_id
         - platform
@@ -2913,7 +2950,10 @@ components:
             $ref: "#/components/schemas/ServiceErrorResponse"
 
     BadGatewayError:
-      description: The messaging platform failed to deliver the message (error code 5018)
+      description: >
+        Notification delivery failed (error code 5018).
+        An attachment batch stops at the first unconfirmed item without trying the later items.
+        The error message reports how many were confirmed. Do not replay the batch automatically.
       content:
         application/json:
           schema:

@@ -13,23 +13,27 @@ from util.errors import InternalError
 class FakeTelegramBotAPI:
 
     _messages: dict[str, dict[str, Any]]
+    _delivery_attempt_counts: dict[str, int]
     downloads: dict[str, bytes | Exception | None]
     members: dict[tuple[str, str], ChatMember | Exception]
     statuses: dict[str, str]
     reactions: dict[tuple[str, str], str | None]
     delivery_errors: dict[str, Exception]
     delivery_errors_once: dict[str, Exception]
+    delivery_errors_at: dict[tuple[str, int], Exception]
     photo_error: Exception | None
     video_error: Exception | None
 
     def __init__(self):
         self._messages = {}
+        self._delivery_attempt_counts = {}
         self.downloads = {}
         self.members = {}
         self.statuses = {}
         self.reactions = {}
         self.delivery_errors = {}
         self.delivery_errors_once = {}
+        self.delivery_errors_at = {}
         self.photo_error = None
         self.video_error = None
 
@@ -38,6 +42,9 @@ class FakeTelegramBotAPI:
 
     def get_sent_messages(self, chat_id: int | str) -> list[dict[str, Any]]:
         return [deepcopy(message) for message in self._messages.values() if str(message["chat_id"]) == str(chat_id)]
+
+    def get_delivery_attempt_count(self, chat_id: int | str) -> int:
+        return self._delivery_attempt_counts.get(str(chat_id), 0)
 
     def send_text_message(
         self,
@@ -139,7 +146,11 @@ class FakeTelegramBotAPI:
 
     def _send(self, message: dict[str, Any]) -> dict:
         chat_id = str(message["chat_id"])
-        error = self.delivery_errors_once.pop(chat_id, None)
+        attempt = self.get_delivery_attempt_count(chat_id) + 1
+        self._delivery_attempt_counts[chat_id] = attempt
+        error = self.delivery_errors_at.get((chat_id, attempt))
+        if error is None:
+            error = self.delivery_errors_once.pop(chat_id, None)
         if error is None:
             error = self.delivery_errors.get(chat_id)
         if error is not None:

@@ -12,9 +12,10 @@ from typing import Any
 from uuid import UUID
 
 import uvicorn
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import SecretStr
+from starlette.requests import Request as StarletteRequest
 from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 
 from api.attachments_controller import AttachmentsController
@@ -37,9 +38,7 @@ from api.model.chat_settings_response import ChatSettingsResponse
 from api.model.cli_chat_response import CliChatResponse
 from api.model.cli_connect_payload import CliConnectPayload
 from api.model.cli_connect_response import CliConnectResponse
-from api.model.cli_notify_chat_payload import CliNotifyChatPayload
 from api.model.cli_notify_response import CliNotifyResponse
-from api.model.cli_notify_user_payload import CliNotifyUserPayload
 from api.model.cli_status_response import CliStatusResponse
 from api.model.connect_key_response import ConnectKeyResponse
 from api.model.credit_transfer_payload import CreditTransferPayload
@@ -106,13 +105,13 @@ app.add_middleware(
 
 
 @app.exception_handler(ServiceError)
-async def service_error_handler(request: Request, exc: ServiceError) -> JSONResponse:
+async def service_error_handler(request: StarletteRequest, exc: ServiceError) -> JSONResponse:
     log.e(exc)
     return JSONResponse(status_code = exc.http_status, content = exc.to_api_dict())
 
 
 @app.exception_handler(Exception)
-async def unexpected_error_handler(request: Request, exc: Exception) -> JSONResponse:
+async def unexpected_error_handler(request: StarletteRequest, exc: Exception) -> JSONResponse:
     log.e("Unexpected error", exc)
     return JSONResponse(
         status_code = 500,
@@ -152,7 +151,7 @@ async def whatsapp_webhook_verification(
 
 @app.post("/whatsapp/chat-update")
 async def whatsapp_chat_update(
-    request: Request,
+    request: StarletteRequest,
     offloader: BackgroundTasks,
     x_hub_signature_256: str | None = Header(default = None),
 ) -> dict:
@@ -168,7 +167,7 @@ async def whatsapp_chat_update(
 @app.post("/webhooks/gumroad/ping/{auth_token}")
 async def gumroad_ping(
     auth_token: str,
-    request: Request,
+    request: StarletteRequest,
     db = Depends(get_session),
 ) -> dict:
     verify_gumroad_auth_key(auth_token)
@@ -607,29 +606,27 @@ def cli_chats(
 
 
 @app.post("/cli/notify/user/{user_id_hex}")
-def cli_notify_user(
+async def cli_notify_user(
     user_id_hex: str,
-    payload: CliNotifyUserPayload,
-    db = Depends(get_session),
+    request: StarletteRequest,
     claims: CliTokenClaims = Depends(verify_cli_jwt_credentials),
 ) -> CliNotifyResponse:
     log.d(f"Notifying user '{user_id_hex}' from a CLI")
-    di = DI(db, claims.user_id)
-    di.cli_controller.require_valid_cli_token(claims)
-    return di.cli_controller.notify_user(claims.hostname, user_id_hex, payload)
+    # the controller opens and closes each DB session on its worker thread, outside upload streaming
+    di = DI(invoker_id = claims.user_id)
+    return await di.cli_controller.handle_notify_user(request, claims, user_id_hex)
 
 
 @app.post("/cli/notify/chat/{chat_id}")
-def cli_notify_chat(
+async def cli_notify_chat(
     chat_id: str,
-    payload: CliNotifyChatPayload,
-    db = Depends(get_session),
+    request: StarletteRequest,
     claims: CliTokenClaims = Depends(verify_cli_jwt_credentials),
 ) -> CliNotifyResponse:
     log.d(f"Notifying chat '{chat_id}' from a CLI")
-    di = DI(db, claims.user_id)
-    di.cli_controller.require_valid_cli_token(claims)
-    return di.cli_controller.notify_chat(claims.hostname, chat_id, payload)
+    # the controller opens and closes each DB session on its worker thread, outside upload streaming
+    di = DI(invoker_id = claims.user_id)
+    return await di.cli_controller.handle_notify_chat(request, claims, chat_id)
 
 
 @app.delete("/cli/user/{user_id_hex}/devices")

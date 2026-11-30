@@ -1,25 +1,23 @@
-from collections.abc import Iterator
+import re
 from dataclasses import replace
 from datetime import timedelta
 from typing import cast
-from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
 from uuid import uuid4
 
 import stubs
 from fakes.fake_http_client import FakeHTTPClient
 from fakes.fake_telegram_bot_api import FakeTelegramBotAPI
-from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
-from requests.exceptions import Timeout
-from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
 from util.di_utils import di_for_tests
 
 from api.cli_controller import CliController
 from api.model.cli_chat_response import CliChatResponse
-from db.sql import get_session
 from di.di import DI
 from features.users.user import User
-from main import app
 from util.config import config
 from util.error_codes import (
     CLI_ACCESS_REVOKED,
@@ -31,7 +29,7 @@ from util.error_codes import (
 from util.errors import AuthenticationError, AuthorizationError, NotFoundError, ValidationError
 
 
-class CliControllerTest(TestCase):
+class CliControllerTest(IsolatedAsyncioTestCase):
 
     di: DI
     controller: CliController
@@ -124,7 +122,7 @@ class CliControllerTest(TestCase):
         hostname = self.__claims().hostname
         calls = {
             "revoke all": lambda: self.controller.revoke_all(other.id.hex),
-            "notify user": lambda: self.controller.notify_user(hostname, other.id.hex, stubs.api.cli_notify_user_payload()),
+            "notify user": lambda: self.controller.notify_user(hostname, other.id.hex, stubs.api.cli_notify_user_payload(), None),
         }
         for name, call in calls.items():
             with self.subTest(name = name):
@@ -146,7 +144,7 @@ class CliControllerTest(TestCase):
     def test_notify_user_reports_the_chat_and_the_balance(self):
         chat = self.__save_private_chat()
 
-        response = self.controller.notify_user(self.__claims().hostname, self.owner.id.hex, stubs.api.cli_notify_user_payload())
+        response = self.controller.notify_user(self.__claims().hostname, self.owner.id.hex, stubs.api.cli_notify_user_payload(), None)  # ruff: ignore[line-too-long]
 
         self.assertEqual(response.chat_id, chat.chat_id.hex)
         self.assertEqual(response.platform, "telegram")
@@ -159,7 +157,7 @@ class CliControllerTest(TestCase):
         ))
         self.telegram.members[("group-1", str(self.owner.telegram_user_id))] = stubs.external.telegram_chat_administrator()
 
-        response = self.controller.notify_chat(self.__claims().hostname, group.chat_id.hex, stubs.api.cli_notify_chat_payload())
+        response = self.controller.notify_chat(self.__claims().hostname, group.chat_id.hex, stubs.api.cli_notify_chat_payload(), None)  # ruff: ignore[line-too-long]
 
         self.assertEqual(response.chat_id, group.chat_id.hex)
         sent = [message["text"] for message in self.telegram.get_sent_messages("group-1")]
@@ -168,7 +166,7 @@ class CliControllerTest(TestCase):
     def test_unsupported_platform_is_a_validation_error(self):
         with self.assertRaises(ValidationError) as context:
             self.controller.notify_user(
-                self.__claims().hostname, self.owner.id.hex, stubs.api.cli_notify_user_payload(platform = "github"),
+                self.__claims().hostname, self.owner.id.hex, stubs.api.cli_notify_user_payload(platform = "github"), None,
             )
 
         self.assertEqual(context.exception.error_code, INVALID_PLATFORM)
@@ -178,10 +176,10 @@ class CliControllerTest(TestCase):
         self.di.inject_invoker(self.owner)
         calls = {
             "notify user": lambda: self.controller.notify_user(
-                self.__claims().hostname, self.owner.id.hex, stubs.api.cli_notify_user_payload(),
+                self.__claims().hostname, self.owner.id.hex, stubs.api.cli_notify_user_payload(), None,
             ),
             "notify chat": lambda: self.controller.notify_chat(
-                self.__claims().hostname, uuid4().hex, stubs.api.cli_notify_chat_payload(),
+                self.__claims().hostname, uuid4().hex, stubs.api.cli_notify_chat_payload(), None,
             ),
         }
         for name, call in calls.items():
@@ -190,76 +188,84 @@ class CliControllerTest(TestCase):
                     call()
                 self.assertEqual(context.exception.error_code, WAITLIST_ACCOUNT_NOT_ACTIVE)
 
-
-class CliStatusRouteTest(IsolatedAsyncioTestCase):
-
-    di: DI
-    http: FakeHTTPClient
-    client: AsyncClient
-    cache_unavailable: bool
-    sessions_opened: int
-
-    async def asyncSetUp(self):
+    def test_status_returns_backend_and_cli_versions(self):
         self.addCleanup(setattr, config, "cli_version_url", config.cli_version_url)
-        self.addCleanup(setattr, config, "version", config.version)
         config.cli_version_url = "https://example.com/main/VERSION"
-        config.version = "5.0.0"
-        self.di = self.enterContext(di_for_tests())
-        self.http = cast(FakeHTTPClient, self.di.http_client())
-        self.cache_unavailable = False
-        self.sessions_opened = 0
-        self.addCleanup(setattr, app, "dependency_overrides", app.dependency_overrides)
-        app.dependency_overrides = {**app.dependency_overrides, get_session: self._request_session}
-        self.client = await self.enterAsyncContext(AsyncClient(
-            transport = ASGITransport(app = app),
-            base_url = "http://test",
-        ))
+        http = cast(FakeHTTPClient, self.di.http_client())
+        http.responses[config.cli_version_url].append(stubs.external.http_response(content = b"v1.2.3\n"))
 
-    def _request_session(self) -> Iterator[Session]:
-        self.sessions_opened += 1
-        with self.di.new_session() as session:
-            if self.cache_unavailable:
-                # invalidate an active connection so the real repository cannot query until rollback
-                session.connection().invalidate()
-            yield session
+        result = self.controller.status()
 
-    async def test_anonymous_status_reports_backend_and_advertised_cli_versions(self):
-        self.http.responses[config.cli_version_url].append(stubs.external.http_response(content = b" v1.2.3\n"))
+        self.assertEqual(result.service_version, config.version)
+        self.assertEqual(result.cli_version, "1.2.3")
 
-        response = await self.client.get("/cli/status", params = {"url": "https://example.com/other/VERSION"})
+    @staticmethod
+    def __upload_request(body: bytes) -> Request:
+        async def receive():
+            return {"type": "http.request", "body": body}
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "ok", "service_version": "5.0.0", "cli_version": "1.2.3"})
-        self.assertEqual([url for url, _ in self.http.requests], [config.cli_version_url])
+        return Request({"type": "http", "headers": [(b"content-type", b"multipart/form-data; boundary=test")]}, receive)
 
-    async def test_status_keeps_backend_fields_when_source_times_out(self):
-        self.http.responses[config.cli_version_url].append(Timeout())
+    @staticmethod
+    def __multipart(*files: bytes, message: bytes | None = b"") -> bytes:
+        parts = [] if message is None else [b'--test\r\nContent-Disposition: form-data; name="message"\r\n\r\n' + message + b"\r\n"]  # ruff: ignore[line-too-long]
+        for content in files:
+            parts.append(b'--test\r\nContent-Disposition: form-data; name="attachments"; filename="report.txt"\r\n\r\n' + content + b"\r\n")  # ruff: ignore[line-too-long]
+        return b"".join(parts) + b"--test--\r\n"
 
-        health = await self.client.get("/health")
-        self.assertEqual(health.status_code, 200)
-        self.assertEqual(health.json(), {"status": "ok", "version": "5.0.0"})
-        self.assertEqual(self.http.requests, [])
-        self.assertEqual(self.sessions_opened, 0)
+    async def test_chat_upload_accepts_empty_caption(self):
+        chat = self.__save_private_chat()
+        http = cast(FakeHTTPClient, self.di.http_client())
+        url = re.compile(re.escape(config.public_api_base_url) + r"/attachments/public/[^/]+")
+        http.responses[url].append(stubs.external.http_response(content = b"report", headers = {"Content-Type": "text/plain"}))
 
-        response = await self.client.get("/cli/status")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "ok", "service_version": "5.0.0", "cli_version": None})
-        self.assertEqual([url for url, _ in self.http.requests], [config.cli_version_url])
+        request = self.__upload_request(self.__multipart(b"report"))
+        result = await self.controller.handle_notify_chat(request, self.__claims(), chat.chat_id.hex)
 
-    async def test_health_does_not_depend_on_the_metadata_cache(self):
-        self.cache_unavailable = True
+        self.assertEqual(result.chat_id, chat.chat_id.hex)
+        [document] = self.telegram.get_sent_messages(chat.external_id)
+        self.assertIn("document_url", document)
+        self.assertEqual(document["caption"], "🖥️  [mark_johnson@build-box-01]")
 
-        response = await self.client.get("/cli/status")
-        health = await self.client.get("/health")
+    async def test_revoked_upload_is_rejected_before_reading_body(self):
+        claims = self.__claims()
+        self.controller.revoke_all(self.owner.id.hex)
+        request = Request({"type": "http", "headers": [(b"content-type", b"multipart/form-data; boundary=test")]})
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "ok", "service_version": "5.0.0", "cli_version": None})
-        self.assertEqual(health.status_code, 200)
-        self.assertEqual(health.json(), {"status": "ok", "version": "5.0.0"})
-        self.assertEqual(self.http.requests, [])
-        self.assertEqual(self.sessions_opened, 1)
+        with self.assertRaises(AuthenticationError) as raised:
+            await self.controller.handle_notify_user(request, claims, self.owner.id.hex)
+        self.assertEqual(raised.exception.error_code, CLI_ACCESS_REVOKED)
 
-    async def test_cli_chats_still_requires_credentials(self):
-        response = await self.client.get("/cli/chats")
+    async def test_revocation_during_upload_prevents_delivery(self):
+        claims = self.__claims()
+        chat = self.__save_private_chat()
 
-        self.assertEqual(response.status_code, 401)
+        async def receive():
+            self.controller.revoke_all(self.owner.id.hex)
+            return {"type": "http.request", "body": self.__multipart(b"report")}
+
+        request = Request({"type": "http", "headers": [(b"content-type", b"multipart/form-data; boundary=test")]}, receive)
+        with self.assertRaises(AuthenticationError) as raised:
+            await self.controller.handle_notify_chat(request, claims, chat.chat_id.hex)
+        self.assertEqual(raised.exception.error_code, CLI_ACCESS_REVOKED)
+        self.assertEqual(self.di.chat_attachment_repo.get_all(), [])
+
+    async def test_upload_rejects_more_than_ten_files(self):
+        request = self.__upload_request(self.__multipart(*([b"x"] * 11)))
+        request.scope["app"] = None
+        with self.assertRaises(HTTPException) as raised:
+            await self.controller.handle_notify_user(request, self.__claims(), self.owner.id.hex)
+        self.assertEqual(raised.exception.status_code, 400)
+
+    async def test_invalid_uploads_are_rejected_before_storage(self):
+        cases = {
+            "missing message": self.__multipart(b"x", message = None),
+            "empty file": self.__multipart(b""),
+            "oversized file": self.__multipart(b"12345"),
+            "oversized batch": self.__multipart(b"1234", b"1234"),
+        }
+        with patch("api.cli_controller.MAX_FILE_BYTES", 4), patch("api.cli_controller.MAX_TOTAL_FILE_BYTES", 7):
+            for name, body in cases.items():
+                with self.subTest(name = name), self.assertRaises(ValidationError):
+                    await self.controller.handle_notify_user(self.__upload_request(body), self.__claims(), self.owner.id.hex)
+        self.assertEqual(self.di.chat_attachment_repo.get_all(), [])

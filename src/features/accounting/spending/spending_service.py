@@ -50,13 +50,13 @@ class SpendingService:
         if user.credit_balance < estimated_cost:
             raise ValidationError(f"Insufficient credits: minimum required {estimated_cost}, available {user.credit_balance}", INSUFFICIENT_CREDITS)  # noqa: E501
 
-    def validate_message_delivery_pre_flight(self, chat: ChatConfig, payer_id: UUID) -> None:
+    def validate_message_delivery_pre_flight(self, chat: ChatConfig, payer_id: UUID, message_count: int = 1) -> None:
         payer = self.__di.user_repo.get(payer_id)
         if payer is None:
             raise NotFoundError(f"Payer user not found for id {payer_id}", USER_NOT_FOUND)
 
         charges = self.__resolve_message_delivery_charges(chat)
-        minimum_required = sum(charges.values())
+        minimum_required = sum(charges.values()) * message_count
         if minimum_required > 0 and payer.credit_balance < minimum_required:
             message = f"Insufficient credits for message delivery: minimum required {minimum_required}, available {payer.credit_balance}"  # ruff: ignore[line-too-long]
             raise ValidationError(message, INSUFFICIENT_CREDITS)
