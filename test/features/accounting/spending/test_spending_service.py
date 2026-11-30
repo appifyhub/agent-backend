@@ -268,6 +268,28 @@ platforms:
         self.assertEqual(self.di.user_repo.get(payer.id), payer)
         self.assertEqual(self.di.usage_record_repo.get_by_user(payer.id), [])
 
+    def test_delivery_pre_flight_requires_full_batch_cost_without_charging(self):
+        chat = self.di.chat_config_repo.save(stubs.domain.chat_config(
+            chat_id = uuid4(),
+            chat_type = ChatConfigDB.ChatType.whatsapp,
+            external_id = self.payer.whatsapp_user_id,
+            is_private = True,
+        ))
+        self.di.chat_membership_repo.save(stubs.domain.chat_membership(user_id = self.payer.id, chat_id = chat.chat_id))
+        self._save_agent_membership(chat)
+
+        payer = self.di.user_repo.save(replace(self.payer, credit_balance = 2.19))
+        with self.assertRaises(ValidationError) as context:
+            self.service.validate_message_delivery_pre_flight(chat, payer.id, message_count = 2)
+        self.assertEqual(context.exception.error_code, INSUFFICIENT_CREDITS)
+        self.assertEqual(self.di.user_repo.get(payer.id), payer)
+        self.assertEqual(self.di.usage_record_repo.get_by_user(payer.id), [])
+
+        payer = self.di.user_repo.save(replace(payer, credit_balance = 2.2))
+        self.service.validate_message_delivery_pre_flight(chat, payer.id, message_count = 2)
+        self.assertEqual(self.di.user_repo.get(payer.id), payer)
+        self.assertEqual(self.di.usage_record_repo.get_by_user(payer.id), [])
+
     def test_delivery_pre_flight_requires_full_group_recipient_total(self):
         payer = self.di.user_repo.save(replace(self.payer, credit_balance = 1.2))
         other_recipient = self.di.user_repo.save(

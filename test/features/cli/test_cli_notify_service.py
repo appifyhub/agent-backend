@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -7,6 +8,7 @@ from unittest import TestCase
 from uuid import UUID, uuid4
 
 import stubs
+from fakes.fake_http_client import FakeHTTPClient
 from fakes.fake_telegram_bot_api import FakeTelegramBotAPI
 from fakes.fake_whatsapp_bot_api import FakeWhatsAppBotAPI
 from requests import Timeout
@@ -31,6 +33,7 @@ from util.error_codes import (
     NOT_CHAT_ADMIN,
     NOT_CHAT_MEMBER,
     NOTIFICATION_DELIVERY_FAILED,
+    UNSUPPORTED_MEDIA_TYPE,
     WAITLIST_ACCOUNT_NOT_ACTIVE,
     WAITLIST_INVITED_POLICIES_REQUIRED,
 )
@@ -39,6 +42,7 @@ from util.errors import ServiceError
 HOSTNAME = "laptop"
 MAX_NOTIFICATION_LENGTH = 4096
 USERNAME_PREFIX = "🖥️  [mark_johnson@laptop] "
+WHATSAPP_PREFIX = "🖥️  [+15551234567@laptop] "
 
 
 class CliNotifyServiceTest(TestCase):
@@ -52,6 +56,8 @@ class CliNotifyServiceTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
+        http = cast(FakeHTTPClient, self.di.http_client())
+        self.downloads = http.responses[re.compile(re.escape(config.public_api_base_url) + r"/attachments/public/[^/]+")]
         self.owner = self.di.user_repo.save(stubs.domain.user())
         self.di.inject_invoker(self.owner)
         self.service = self.di.cli_notify_service
@@ -120,22 +126,34 @@ platforms:
         return invoker_di.cli_notify_service
 
     def __notify_user(
-        self, message: str = "Build finished", platform: str | None = None, user: User | None = None,
-    ) -> CliNotifyService.Delivery:
-        return self.__service_for(user).notify_invoker(HOSTNAME, message, platform)
+        self,
+        message: str = "Build finished",
+        platform: str | None = None,
+        user: User | None = None,
+        attachments: list[tuple[Path, str]] | None = None,
+    ) -> CliNotifyService.DeliveryResult:
+        return self.__service_for(user).notify_invoker(HOSTNAME, message, platform, attachments)
 
     def __notify_chat(
         self, chat_id: str | UUID, message: str = "Build finished", user: User | None = None,
-    ) -> CliNotifyService.Delivery:
-        return self.__service_for(user).notify_chat(HOSTNAME, chat_id, message)
+    ) -> CliNotifyService.DeliveryResult:
+        return self.__service_for(user).notify_chat(HOSTNAME, chat_id, message, attachment_paths = None)
+
+    def __upload(self, filename: str, content: bytes) -> tuple[Path, str]:
+        path = self.pricing_path.parent / uuid4().hex
+        path.write_bytes(content)
+        return path, filename
+
+    def __sent_messages(self, chat: ChatConfig) -> list[dict[str, Any]]:
+        sent = self.whatsapp if chat.chat_type == ChatConfigDB.ChatType.whatsapp else self.telegram
+        return sent.get_sent_messages(str(chat.external_id))
 
     def __sent_texts(self, chat: ChatConfig) -> list[str]:
-        sent = self.whatsapp if chat.chat_type == ChatConfigDB.ChatType.whatsapp else self.telegram
-        return [message["text"] for message in sent.get_sent_messages(str(chat.external_id))]
+        return [message["text"] for message in self.__sent_messages(chat)]
 
-    def __delivery_records(self) -> list[UsageRecord]:
+    def __delivery_records(self, di: DI | None = None) -> list[UsageRecord]:
         return [
-            record for record in self.di.usage_record_repo.get_by_user(self.owner.id)
+            record for record in (di or self.di).usage_record_repo.get_by_user(self.owner.id)
             if record.tool_purpose == ToolType.message_delivery
         ]
 
@@ -148,7 +166,7 @@ platforms:
         self.assertEqual(context.exception.error_code, error_code)
         self.assertEqual(context.exception.http_status, http_status)
         for chat in chats:
-            self.assertEqual(self.__sent_texts(chat), [])
+            self.assertEqual(self.__sent_messages(chat), [])
         self.assertEqual(self.__balance(), self.owner.credit_balance)
         return context.exception
 
@@ -188,6 +206,14 @@ platforms:
 
         self.assertEqual(len(self.__sent_texts(chat)), 1)
 
+    def test_oversized_caption_is_rejected_before_delivery(self):
+        chat = self.__save_telegram_private()
+        uploads = [self.__upload("report.txt", b"report")]
+        self.__assert_rejected(
+            INVALID_NOTIFICATION_MESSAGE, 422,
+            lambda: self.__notify_user("a" * (MAX_NOTIFICATION_LENGTH + 1), attachments = uploads), chat,
+        )
+
     def test_explicit_platform_targets_the_private_chat_on_that_platform(self):
         telegram_chat = self.__save_telegram_private()
         whatsapp_chat = self.__save_whatsapp_private(hours_since_owner_message = 48)
@@ -197,7 +223,7 @@ platforms:
 
         self.assertEqual(telegram_delivery.chat, telegram_chat)
         self.assertEqual(whatsapp_delivery.chat, whatsapp_chat)
-        self.assertEqual(self.__sent_texts(whatsapp_chat), ["🖥️  [+15551234567@laptop] Build finished"])
+        self.assertEqual(self.__sent_texts(whatsapp_chat), [WHATSAPP_PREFIX + "Build finished"])
 
     def test_explicit_platform_without_a_private_chat_is_rejected(self):
         self.__save_telegram_private()
@@ -276,9 +302,7 @@ platforms:
 
     def test_message_exactly_at_the_limit_is_delivered_unchanged(self):
         group = self.__save_group(stubs.external.telegram_chat_administrator())
-        limit = 4096
-        message = "a" * (limit - measure_text_message_length(USERNAME_PREFIX, ChatConfigDB.ChatType.telegram))
-        self.assertEqual(measure_text_message_length(USERNAME_PREFIX + message, ChatConfigDB.ChatType.telegram), limit)
+        message = "a" * (MAX_NOTIFICATION_LENGTH - measure_text_message_length(USERNAME_PREFIX, ChatConfigDB.ChatType.telegram))
 
         self.__notify_chat(group.chat_id, message)
 
@@ -295,12 +319,12 @@ platforms:
         self.assertTrue(text.startswith(USERNAME_PREFIX + "a"))
         self.assertTrue(text.endswith("a…"))
         self.assertEqual(kept, "a" * len(kept))
-        self.assertLessEqual(measure_text_message_length(text, telegram), 4096)
-        self.assertGreater(measure_text_message_length(USERNAME_PREFIX + "a" * (len(kept) + 1) + "…", telegram), 4096)
+        self.assertLessEqual(measure_text_message_length(text, telegram), MAX_NOTIFICATION_LENGTH)
+        self.assertGreater(measure_text_message_length(USERNAME_PREFIX + "a" * (len(kept) + 1) + "…", telegram), MAX_NOTIFICATION_LENGTH)  # ruff: ignore[line-too-long]
 
     def test_truncation_never_leaves_whitespace_before_the_ellipsis(self):
         group = self.__save_group(stubs.external.telegram_chat_administrator())
-        head_budget = 4096 - measure_text_message_length(USERNAME_PREFIX, ChatConfigDB.ChatType.telegram) - len("…")
+        head_budget = MAX_NOTIFICATION_LENGTH - measure_text_message_length(USERNAME_PREFIX, ChatConfigDB.ChatType.telegram) - len("…")  # ruff: ignore[line-too-long]
         message = "x" * (head_budget - 1) + " " + "y" * 20
 
         self.__notify_chat(group.chat_id, message)
@@ -345,16 +369,21 @@ platforms:
 
     def test_unfunded_owner_cannot_send(self):
         chat = self.__save_whatsapp_private(hours_since_owner_message = 1)
-        poor_owner = self.di.user_repo.save(replace(self.owner, credit_balance = 0.5))
+        self.di.chat_config_repo.save(replace(chat, media_mode = ChatConfigDB.MediaMode.all))
+        # one image produces two paid deliveries in all mode
+        uploads = [self.__upload("before.png", stubs.external.image_bytes())]
+        for balance, attachments in ((0.5, None), (1.0, uploads)):
+            with self.subTest(balance = balance):
+                poor_owner = self.di.user_repo.save(replace(self.owner, credit_balance = balance))
 
-        with self.assertRaises(ServiceError) as context:
-            self.__notify_user(user = poor_owner)
+                with self.assertRaises(ServiceError) as context:
+                    self.__notify_user(user = poor_owner, attachments = attachments)
 
-        self.assertEqual(context.exception.error_code, INSUFFICIENT_CREDITS)
-        self.assertEqual(context.exception.http_status, 422)
-        self.assertEqual(self.__sent_texts(chat), [])
-        self.assertEqual(self.__balance(), 0.5)
-        self.assertEqual(self.__delivery_records(), [])
+                self.assertEqual(context.exception.error_code, INSUFFICIENT_CREDITS)
+                self.assertEqual(context.exception.http_status, 422)
+                self.assertEqual(self.__sent_messages(chat), [])
+                self.assertEqual(self.__balance(), balance)
+                self.assertEqual(self.__delivery_records(), [])
 
     def test_group_pre_flight_covers_every_member(self):
         self.__set_pricing(telegram = "0.3", whatsapp = "0.7")
@@ -412,3 +441,99 @@ platforms:
         [message] = self.di.chat_message_repo.get_latest_by_chat(chat.chat_id, limit = 10)
         self.assertEqual(message.author_id, resolve_agent_user(chat.chat_type).id)
         self.assertEqual(message.text, USERNAME_PREFIX + "Build finished")
+
+    def test_invalid_later_attachment_prevents_any_delivery_or_charge(self):
+        self.__set_pricing(telegram = "0.3", whatsapp = "0.7")
+        chat = self.__save_telegram_private()
+        first = self.__upload("before.png", stubs.external.image_bytes())
+        uploads = [first, self.__upload("after.png", b"not a PNG")]
+        self.__assert_rejected(
+            UNSUPPORTED_MEDIA_TYPE, 422, lambda: self.service.notify_chat(HOSTNAME, chat.chat_id, "", uploads), chat,
+        )
+        self.assertEqual(self.__delivery_records(), [])
+        self.assertEqual(self.telegram.get_delivery_attempt_count(chat.external_id), 0)
+
+    def test_comparison_honors_all_media_mode_for_both_images(self):
+        telegram_chat = self.__save_telegram_private()
+        whatsapp_chat = self.__save_whatsapp_private(hours_since_owner_message = 1)
+        uploads = [
+            self.__upload("before", stubs.external.image_bytes(color = (100, 150, 200, 128))),
+            self.__upload("after.png", stubs.external.image_bytes(image_format = "WEBP", color = (40, 50, 60))),
+        ]
+        for chat, photo_key, prefix in (
+            (telegram_chat, "photo_url", USERNAME_PREFIX),
+            (whatsapp_chat, "image_url", WHATSAPP_PREFIX),
+        ):
+            with self.subTest(platform = chat.chat_type):
+                chat = self.di.chat_config_repo.save(replace(chat, media_mode = ChatConfigDB.MediaMode.all))
+                for (path, _), mime in zip(uploads, ("image/png", "image/webp"), strict = True):
+                    for _send in range(2):
+                        self.downloads.append(stubs.external.http_response(content = path.read_bytes(), headers = {"Content-Type": mime}))  # ruff: ignore[line-too-long]
+
+                self.__notify_user("Before and after", platform = chat.chat_type.value, attachments = uploads)
+
+                first, first_file, second, second_file = self.__sent_messages(chat)
+                self.assertIn(photo_key, first)
+                self.assertIn(photo_key, second)
+                self.assertIn("document_url", first_file)
+                self.assertIn("document_url", second_file)
+                self.assertEqual([first["caption"], first_file["caption"]], [prefix + "Before and after"] * 2)
+                self.assertIsNone(second["caption"])
+                self.assertIsNone(second_file["caption"])
+
+    def test_pdf_and_jpeg_keep_order_and_caption_only_the_first_attachment(self):
+        telegram_chat = self.__save_telegram_private()
+        whatsapp_chat = self.__save_whatsapp_private(hours_since_owner_message = 1)
+        pdf = self.__upload("report.pdf", stubs.external.image_bytes(image_format = "PDF"))
+        jpeg = self.__upload("screenshot", stubs.external.image_bytes(image_format = "JPEG"))
+        for chat, photo_key, prefix in (
+            (telegram_chat, "photo_url", USERNAME_PREFIX),
+            (whatsapp_chat, "image_url", WHATSAPP_PREFIX),
+        ):
+            with self.subTest(platform = chat.chat_type):
+                for upload, mime in ((pdf, "application/pdf"), (jpeg, "image/jpeg")):
+                    self.downloads.append(stubs.external.http_response(content = upload[0].read_bytes(), headers = {"Content-Type": mime}))  # ruff: ignore[line-too-long]
+                self.service.notify_chat(HOSTNAME, chat.chat_id, "Build details", [pdf, jpeg])
+
+                document, photo = self.__sent_messages(chat)
+                self.assertIn("document_url", document)
+                self.assertIn(photo_key, photo)
+                self.assertEqual(document["caption"], prefix + "Build details")
+                self.assertIsNone(photo["caption"])
+
+    def test_second_attachment_timeout_keeps_first_delivery_and_stops(self):
+        self.__set_pricing(telegram = "0.3", whatsapp = "0.7")
+        chat = self.__save_telegram_private()
+        uploads = [
+            self.__upload("before.png", stubs.external.image_bytes()),
+            self.__upload("report.pdf", stubs.external.image_bytes(image_format = "PDF")),
+            self.__upload("after.jpg", stubs.external.image_bytes(image_format = "JPEG")),
+        ]
+        self.telegram.delivery_errors_at[(str(chat.external_id), 2)] = Timeout("timed out")
+        for (path, _), mime in zip(uploads[:2], ("image/png", "application/pdf"), strict = True):
+            self.downloads.append(stubs.external.http_response(content = path.read_bytes(), headers = {"Content-Type": mime}))
+
+        with self.assertRaises(ServiceError) as context:
+            self.__notify_user(attachments = uploads)
+
+        self.assertEqual(context.exception.error_code, NOTIFICATION_DELIVERY_FAILED)
+        self.assertIsInstance(context.exception.__cause__, Timeout)
+        self.assertEqual(context.exception.http_status, 502)
+        self.assertIn("1 of 3 attachments confirmed", str(context.exception))
+        self.assertEqual(self.telegram.get_delivery_attempt_count(chat.external_id), 2)
+        [sent] = self.__sent_messages(chat)
+        self.assertIn("photo_url", sent)
+        self.assertEqual(sent["caption"], USERNAME_PREFIX + "Build finished")
+
+        with self.di.new_session() as db:
+            read_di = self.di.clone(db = db)
+            [message] = read_di.chat_message_repo.get_latest_by_chat(chat.chat_id)
+            self.assertEqual(message.author_id, resolve_agent_user(chat.chat_type).id)
+            self.assertIn(USERNAME_PREFIX + "Build finished", message.text)
+            [attachment] = read_di.chat_attachment_repo.get_all_by_message(chat.chat_id, message.message_id)
+            self.assertEqual(attachment.mime_type, "image/png")
+            [record] = self.__delivery_records(read_di)
+            self.assertEqual(record.chat_id, chat.chat_id)
+            self.assertAlmostEqual(record.total_cost_credits, 0.3)
+            owner = read_di.authorization_service.validate_user(self.owner.id)
+            self.assertAlmostEqual(owner.credit_balance, self.owner.credit_balance - 0.3)

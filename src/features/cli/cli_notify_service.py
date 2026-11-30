@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from pathlib import Path
 from typing import cast
 from uuid import UUID
 
@@ -6,7 +7,9 @@ from requests import RequestException
 
 from db.model.chat_config import ChatConfigDB
 from di.di import DI
+from features.chat.attachment.chat_attachment import ChatAttachment
 from features.chat.config.chat_config import ChatConfig
+from features.chat.supported_files import KNOWN_IMAGE_FORMATS, resolve_file_type
 from features.integrations.integration_config import CLI_NOTIFICATION_PLATFORMS, TEXT_MESSAGE_LIMITS
 from features.integrations.integrations import (
     find_private_chat,
@@ -21,8 +24,10 @@ from util import log
 from util.error_codes import (
     INVALID_NOTIFICATION_MESSAGE,
     INVALID_PLATFORM,
+    MISSING_CONTENT,
     NO_PRIVATE_CHAT,
     NOTIFICATION_DELIVERY_FAILED,
+    UNSUPPORTED_MEDIA_TYPE,
 )
 from util.errors import AuthorizationError, ExternalServiceError, ValidationError
 
@@ -30,7 +35,7 @@ from util.errors import AuthorizationError, ExternalServiceError, ValidationErro
 class CliNotifyService:
 
     @dataclass(frozen = True)
-    class Delivery:
+    class DeliveryResult:
         chat: ChatConfig
         user: User
 
@@ -39,24 +44,40 @@ class CliNotifyService:
     def __init__(self, di: DI):
         self.__di = di
 
-    def notify_invoker(self, hostname: str, message: str, platform: str | None) -> Delivery:
+    def notify_invoker(
+        self,
+        hostname: str,
+        message: str,
+        platform: str | None,
+        attachment_paths: list[tuple[Path, str]] | None,
+    ) -> DeliveryResult:
         self.__di.authorization_service.require_user_is_chat_ready(self.__di.invoker)
-        text = self.__validate_message(message)
+        text = self.__validate_message(message, min_length = 0 if attachment_paths is not None else 1)
         chat = self.__resolve_private_chat(platform)
-        return self.__deliver(hostname, chat, text)
+        if attachment_paths is not None:
+            return self.__deliver_text_and_files(hostname, chat, text, attachment_paths)
+        return self.__deliver_text_only(hostname, chat, text)
 
-    def notify_chat(self, hostname: str, chat_id: str | UUID, message: str) -> Delivery:
+    def notify_chat(
+        self,
+        hostname: str,
+        chat_id: str | UUID,
+        message: str,
+        attachment_paths: list[tuple[Path, str]] | None,
+    ) -> DeliveryResult:
         self.__di.authorization_service.require_user_is_chat_ready(self.__di.invoker)
-        text = self.__validate_message(message)
+        text = self.__validate_message(message, min_length = 0 if attachment_paths is not None else 1)
         chat = self.__di.authorization_service.validate_chat_admin(self.__di.invoker, chat_id)
-        return self.__deliver(hostname, chat, text)
+        if attachment_paths is not None:
+            return self.__deliver_text_and_files(hostname, chat, text, attachment_paths)
+        return self.__deliver_text_only(hostname, chat, text)
 
     # noinspection PyMethodMayBeStatic
-    def __validate_message(self, message: str) -> str:
+    def __validate_message(self, message: str, min_length: int) -> str:
         text = message.strip()
         max_length = min(TEXT_MESSAGE_LIMITS.values())
-        if not text or len(text) > max_length:
-            raise ValidationError(f"Message must have 1 to {max_length} characters", INVALID_NOTIFICATION_MESSAGE)
+        if not min_length <= len(text) <= max_length:
+            raise ValidationError(f"Message must have {min_length} to {max_length} characters", INVALID_NOTIFICATION_MESSAGE)
         return text
 
     def __resolve_private_chat(self, platform: str | None) -> ChatConfig:
@@ -76,7 +97,7 @@ class CliNotifyService:
             return best_chat
         raise AuthorizationError("No private chat is available", NO_PRIVATE_CHAT)
 
-    def __deliver(self, hostname: str, chat: ChatConfig, text: str) -> Delivery:
+    def __deliver_text_only(self, hostname: str, chat: ChatConfig, text: str) -> DeliveryResult:
         final_text = self.__compose_text(hostname, chat, text)
         self.__di.spending_service.validate_message_delivery_pre_flight(chat, self.__di.invoker.id)
         self.__di.rollback_db_session()
@@ -85,9 +106,63 @@ class CliNotifyService:
             chat_di.platform_bot_sdk().send_text_message(str(chat.external_id), final_text)
         except RequestException as e:
             raise ExternalServiceError("The platform could not deliver the message", NOTIFICATION_DELIVERY_FAILED) from e
-        owner = cast(User, self.__di.user_repo.get(self.__di.invoker.id))  # because credits change
+        owner = cast(User, self.__di.user_repo.get(self.__di.invoker.id))  # load again because credits change
         log.i(f"CLI notification delivered by user '{owner.id.hex}' to chat '{chat.chat_id.hex}'")
-        return CliNotifyService.Delivery(chat = chat, user = owner)
+        return CliNotifyService.DeliveryResult(chat = chat, user = owner)
+
+    def __deliver_text_and_files(self, hostname: str, chat: ChatConfig, text: str, attachment_paths: list[tuple[Path, str]]) -> DeliveryResult:  # ruff: ignore[line-too-long]
+        if not attachment_paths:
+            raise ValidationError("At least one attachment is required", MISSING_CONTENT)
+
+        # resolve the author and the source of delivery
+        identity = resolve_external_handle(self.__di.invoker, chat.chat_type) or resolve_external_id(self.__di.invoker, chat.chat_type)  # ruff: ignore[line-too-long]
+        caption = f"🖥️  [{identity}@{hostname}] {text}".rstrip()
+        payer_id = self.__di.invoker.id
+
+        # validate the whole batch before storing or sending the first file
+        prepared = []
+        for path, filename in attachment_paths:
+            with path.open("rb") as file:
+                mime_type, extension = resolve_file_type(content = file.read(32))
+            if not mime_type:
+                mime_type, extension = resolve_file_type(extension = Path(filename).suffix.removeprefix(".").lower())
+                if extension in KNOWN_IMAGE_FORMATS:
+                    raise ValidationError("Attachment does not match a supported file type", UNSUPPORTED_MEDIA_TYPE)
+            if not mime_type:
+                raise ValidationError("Attachment type is not recognized", UNSUPPORTED_MEDIA_TYPE)
+            metadata = ChatAttachment(chat_id = chat.chat_id, uploader_user_id = payer_id, mime_type = mime_type, extension = extension)  # ruff: ignore[line-too-long]
+            prepared.append((path, metadata))
+
+        # prepare the sending mechanisms and validate funds
+        delivery_count = len(prepared)
+        if chat.media_mode == ChatConfigDB.MediaMode.all:
+            delivery_count += sum(metadata.extension in KNOWN_IMAGE_FORMATS for _, metadata in prepared)
+        self.__di.spending_service.validate_message_delivery_pre_flight(chat, payer_id, delivery_count)
+        self.__di.rollback_db_session()
+        chat_di = self.__di.clone(invoker_chat_id = chat.chat_id.hex)
+
+        # store all attachments and send them
+        for delivered_count, (path, metadata) in enumerate(prepared):
+            try:
+                attachment = self.__di.chat_attachment_service.save(metadata, file_path = path)
+                url = self.__di.chat_attachment_service.create_public_url(attachment).url
+                self.__di.rollback_db_session()
+                i_caption = caption if delivered_count == 0 else None
+                if attachment.extension in KNOWN_IMAGE_FORMATS:
+                    chat_di.platform_bot_sdk().smart_send_photo(chat.media_mode, str(chat.external_id), url, caption = i_caption)
+                else:
+                    chat_di.platform_bot_sdk().send_document(str(chat.external_id), url, caption = i_caption)
+            except Exception as e:
+                log.e("CLI attachment delivery stopped", e)
+                raise ExternalServiceError(
+                    f"Attachment delivery stopped: {delivered_count} of {len(prepared)} attachments confirmed",
+                    NOTIFICATION_DELIVERY_FAILED,
+                ) from e
+
+        # report back with the results
+        owner = cast(User, self.__di.user_repo.get(self.__di.invoker.id))  # load again because credits change
+        log.i(f"CLI notification delivered by user '{owner.id.hex}' to chat '{chat.chat_id.hex}'")
+        return CliNotifyService.DeliveryResult(chat = chat, user = owner)
 
     def __compose_text(self, hostname: str, chat: ChatConfig, text: str) -> str:
         identity = resolve_external_handle(self.__di.invoker, chat.chat_type) or resolve_external_id(self.__di.invoker, chat.chat_type)  # ruff: ignore[line-too-long]
