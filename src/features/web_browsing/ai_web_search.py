@@ -1,4 +1,4 @@
-from google.genai.types import GenerateContentConfig, GoogleSearch, Tool
+from google.genai.types import GenerateContentConfig, GoogleSearch, HttpOptions, Tool
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from xai_sdk.chat import system, user
 from xai_sdk.tools import web_search, x_search
@@ -63,7 +63,11 @@ class AIWebSearch:
         response = client.models.generate_content(
             model = self.__configured_tool.definition.id,
             contents = self.__search_query,
-            config = GenerateContentConfig(tools = [Tool(google_search = GoogleSearch())]),
+            config = GenerateContentConfig(
+                # the Gemini Flash latest alias is only available on v1beta
+                http_options = HttpOptions(api_version = "v1beta"),
+                tools = [Tool(google_search = GoogleSearch())],
+            ),
         )
 
         if not response or not response.candidates:

@@ -80,6 +80,7 @@ class AIWebSearchGoogleTest(TestCase):
         request, = self.client.models.requests
         self.assertEqual(request["model"], self.tool.definition.id)
         self.assertEqual(request["contents"], "query")
+        self.assertEqual(request["config"].http_options.api_version, "v1beta")
         tool, = request["config"].tools
         self.assertIsNotNone(tool.google_search)
 
