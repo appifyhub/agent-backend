@@ -8,14 +8,13 @@ from langchain_xai import ChatXAI
 from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.external_tool import ExternalTool, ToolType
 from features.external_tools.external_tool_library import (
-    CLAUDE_4_8_OPUS,
-    CLAUDE_5_1_FABLE,
+    CLAUDE_5_2_FABLE,
     CLAUDE_5_5_HAIKU,
     CLAUDE_5_5_OPUS,
     CLAUDE_5_5_SONNET,
-    GPT_5_6_LUNA,
-    GPT_5_6_SOL,
-    GPT_5_6_TERRA,
+    GPT_6_1_TERRA,
+    GPT_6_2_ASTRA,
+    GPT_6_2_SOL,
     GPT_6_LUNA,
 )
 from features.external_tools.external_tool_provider_library import (
@@ -30,18 +29,22 @@ from util.error_codes import UNSUPPORTED_PROVIDER
 from util.errors import ConfigurationError
 
 NO_TEMPERATURE_MODELS = {
-    CLAUDE_4_8_OPUS.id,
-    CLAUDE_5_1_FABLE.id,
+    CLAUDE_5_2_FABLE.id,
     CLAUDE_5_5_HAIKU.id,
     CLAUDE_5_5_OPUS.id,
     CLAUDE_5_5_SONNET.id,
+    GPT_6_2_SOL.id,
+    GPT_6_2_ASTRA.id,
 }
 
 NO_REASONING_MODELS = {
-    GPT_5_6_SOL.id,
-    GPT_5_6_TERRA.id,
-    GPT_5_6_LUNA.id,
+    GPT_6_1_TERRA.id,
     GPT_6_LUNA.id,
+}
+
+LOW_REASONING_MODELS = {
+    GPT_6_2_SOL.id,
+    GPT_6_2_ASTRA.id,
 }
 
 
@@ -61,6 +64,8 @@ def create(configured_tool: ConfiguredTool, max_tokens: int) -> BaseChatModel:
         model_args["temperature"] = temperature
     if definition.id in NO_REASONING_MODELS:
         model_args["reasoning_effort"] = "none"
+    elif definition.id in LOW_REASONING_MODELS:
+        model_args["reasoning_effort"] = "low"
 
     match definition.provider.id:
         case OPEN_AI.id:
@@ -68,6 +73,7 @@ def create(configured_tool: ConfiguredTool, max_tokens: int) -> BaseChatModel:
         case ANTHROPIC.id:
             return ChatAnthropic(**model_args)
         case PERPLEXITY.id:
+            model_args["use_responses_api"] = True
             return ChatPerplexity(**model_args)
         case GOOGLE_AI.id:
             return ChatGoogleGenerativeAI(**model_args)

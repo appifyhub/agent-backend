@@ -1,13 +1,11 @@
 import unittest
 
 from features.external_tools.external_tool_library import (
-    VIDEO_GEN_GEMINI_OMNI_1_1,
+    VIDEO_GEN_GEMINI_OMNI_1_2_FLASH,
     VIDEO_GEN_P_VIDEO,
     VIDEO_GEN_RAY_3_2,
     VIDEO_GEN_SEEDANCE_2_0_FAST,
     VIDEO_GEN_SEEDANCE_2_5,
-    VIDEO_GEN_VEO_3_1,
-    VIDEO_GEN_VEO_3_1_FAST,
 )
 from features.videos import video_api_utils
 
@@ -16,12 +14,10 @@ class VideoApiUtilsTest(unittest.TestCase):
 
     def test_resolve_aspect_ratio_uses_default_without_references(self):
         for tool in (
-            VIDEO_GEN_GEMINI_OMNI_1_1,
+            VIDEO_GEN_GEMINI_OMNI_1_2_FLASH,
             VIDEO_GEN_P_VIDEO,
             VIDEO_GEN_SEEDANCE_2_5,
             VIDEO_GEN_SEEDANCE_2_0_FAST,
-            VIDEO_GEN_VEO_3_1,
-            VIDEO_GEN_VEO_3_1_FAST,
             VIDEO_GEN_RAY_3_2,
         ):
             with self.subTest(tool = tool.id):
@@ -30,12 +26,10 @@ class VideoApiUtilsTest(unittest.TestCase):
     def test_resolve_aspect_ratio_maps_omitted_ratio_for_model_input_mode(self):
         references = ["https://example.com/first.png", "https://example.com/second.png"]
         cases = [
-            (VIDEO_GEN_GEMINI_OMNI_1_1, None),
+            (VIDEO_GEN_GEMINI_OMNI_1_2_FLASH, None),
             (VIDEO_GEN_P_VIDEO, None),
             (VIDEO_GEN_SEEDANCE_2_5, "adaptive"),
             (VIDEO_GEN_SEEDANCE_2_0_FAST, "adaptive"),
-            (VIDEO_GEN_VEO_3_1, "16:9"),
-            (VIDEO_GEN_VEO_3_1_FAST, None),
             (VIDEO_GEN_RAY_3_2, None),
         ]
 
@@ -49,12 +43,10 @@ class VideoApiUtilsTest(unittest.TestCase):
     def test_resolve_aspect_ratio_maps_match_input_image_for_each_model(self):
         references = ["https://example.com/reference.png"]
         cases = [
-            (VIDEO_GEN_GEMINI_OMNI_1_1, None),
+            (VIDEO_GEN_GEMINI_OMNI_1_2_FLASH, None),
             (VIDEO_GEN_P_VIDEO, None),
             (VIDEO_GEN_SEEDANCE_2_5, "adaptive"),
             (VIDEO_GEN_SEEDANCE_2_0_FAST, "adaptive"),
-            (VIDEO_GEN_VEO_3_1, None),
-            (VIDEO_GEN_VEO_3_1_FAST, None),
             (VIDEO_GEN_RAY_3_2, None),
         ]
 
@@ -67,10 +59,9 @@ class VideoApiUtilsTest(unittest.TestCase):
 
     def test_resolve_aspect_ratio_uses_each_models_closest_supported_ratio(self):
         cases = [
-            (VIDEO_GEN_GEMINI_OMNI_1_1, "1:1", "9:16"),
+            (VIDEO_GEN_GEMINI_OMNI_1_2_FLASH, "1:1", "9:16"),
             (VIDEO_GEN_P_VIDEO, "21:9", "16:9"),
             (VIDEO_GEN_SEEDANCE_2_5, "2:3", "3:4"),
-            (VIDEO_GEN_VEO_3_1, "1:1", "9:16"),
             (VIDEO_GEN_RAY_3_2, "3:2", "4:3"),
         ]
 
@@ -100,14 +91,13 @@ class VideoApiUtilsTest(unittest.TestCase):
             with self.subTest(tool = tool.id):
                 self.assertEqual(video_api_utils.resolve_aspect_ratio(tool, "adaptive"), "16:9")
 
-    def test_resolve_aspect_ratio_preserves_every_veo_ratio(self):
-        for tool in (VIDEO_GEN_VEO_3_1, VIDEO_GEN_VEO_3_1_FAST):
-            for aspect_ratio in video_api_utils.VEO_ASPECT_RATIOS:
-                with self.subTest(tool = tool.id, aspect_ratio = aspect_ratio):
-                    self.assertEqual(
-                        video_api_utils.resolve_aspect_ratio(tool, aspect_ratio),
-                        aspect_ratio,
-                    )
+    def test_resolve_aspect_ratio_preserves_every_omni_ratio(self):
+        for aspect_ratio in video_api_utils.OMNI_ASPECT_RATIOS:
+            with self.subTest(aspect_ratio = aspect_ratio):
+                self.assertEqual(
+                    video_api_utils.resolve_aspect_ratio(VIDEO_GEN_GEMINI_OMNI_1_2_FLASH, aspect_ratio),
+                    aspect_ratio,
+                )
 
     def test_resolve_aspect_ratio_preserves_every_ray_ratio(self):
         for aspect_ratio in video_api_utils.RAY_ASPECT_RATIOS:
@@ -127,33 +117,15 @@ class VideoApiUtilsTest(unittest.TestCase):
             with self.subTest(tool = tool.id):
                 self.assertEqual(video_api_utils.resolve_duration(tool, None), 5)
                 self.assertEqual(video_api_utils.resolve_duration(tool, "-1"), 5)
-        for duration in (None, "short", "medium", "long", "invalid"):
-            with self.subTest(tool = VIDEO_GEN_GEMINI_OMNI_1_1.id, duration = duration):
-                self.assertEqual(video_api_utils.resolve_duration(VIDEO_GEN_GEMINI_OMNI_1_1, duration), 10)
+        for duration, expected in ((None, 5), ("short", 3), ("medium", 5), ("long", 10), ("invalid", 5)):
+            with self.subTest(tool = VIDEO_GEN_GEMINI_OMNI_1_2_FLASH.id, duration = duration):
+                self.assertEqual(video_api_utils.resolve_duration(VIDEO_GEN_GEMINI_OMNI_1_2_FLASH, duration), expected)
 
     def test_resolve_duration_maps_p_video_and_seedance_tiers(self):
         for tool in (VIDEO_GEN_P_VIDEO, VIDEO_GEN_SEEDANCE_2_5, VIDEO_GEN_SEEDANCE_2_0_FAST):
             for duration, expected in [("short", 4), ("medium", 5), ("long", 10)]:
                 with self.subTest(tool = tool.id, duration = duration):
                     self.assertEqual(video_api_utils.resolve_duration(tool, duration.upper()), expected)
-
-    def test_resolve_duration_maps_veo_tiers(self):
-        for tool in (VIDEO_GEN_VEO_3_1, VIDEO_GEN_VEO_3_1_FAST):
-            for duration, expected in [("short", 4), ("medium", 6), ("long", 8)]:
-                with self.subTest(tool = tool.id, duration = duration):
-                    self.assertEqual(video_api_utils.resolve_duration(tool, duration), expected)
-
-    def test_resolve_duration_forces_veo_reference_images_to_8_seconds(self):
-        for duration in ["short", "medium", "long"]:
-            with self.subTest(duration = duration):
-                self.assertEqual(
-                    video_api_utils.resolve_duration(
-                        VIDEO_GEN_VEO_3_1,
-                        duration,
-                        has_reference_images = True,
-                    ),
-                    8,
-                )
 
     def test_resolve_duration_maps_ray_text_and_image_modes(self):
         for duration, expected in [("short", 5), ("medium", 5), ("long", 10)]:
@@ -171,9 +143,9 @@ class VideoApiUtilsTest(unittest.TestCase):
 
     def test_map_to_model_parameters_maps_and_clamps_output_size(self):
         cases = [
-            (VIDEO_GEN_GEMINI_OMNI_1_1, "1K", "1K", "720p"),
-            (VIDEO_GEN_GEMINI_OMNI_1_1, "2K", "2K", "1080p"),
-            (VIDEO_GEN_GEMINI_OMNI_1_1, "4K", "4K", "4k"),
+            (VIDEO_GEN_GEMINI_OMNI_1_2_FLASH, "1K", "1K", "720p"),
+            (VIDEO_GEN_GEMINI_OMNI_1_2_FLASH, "2K", "2K", "1080p"),
+            (VIDEO_GEN_GEMINI_OMNI_1_2_FLASH, "4K", "4K", "4k"),
             (VIDEO_GEN_P_VIDEO, "1K", "1K", "720p"),
             (VIDEO_GEN_P_VIDEO, "2K", "2K", "1080p"),
             (VIDEO_GEN_P_VIDEO, "4K", "2K", "1080p"),
@@ -183,12 +155,6 @@ class VideoApiUtilsTest(unittest.TestCase):
             (VIDEO_GEN_SEEDANCE_2_0_FAST, "1K", "1K", "720p"),
             (VIDEO_GEN_SEEDANCE_2_0_FAST, "2K", "1K", "720p"),
             (VIDEO_GEN_SEEDANCE_2_0_FAST, "4K", "1K", "720p"),
-            (VIDEO_GEN_VEO_3_1, "1K", "1K", "720p"),
-            (VIDEO_GEN_VEO_3_1, "2K", "2K", "1080p"),
-            (VIDEO_GEN_VEO_3_1, "4K", "2K", "1080p"),
-            (VIDEO_GEN_VEO_3_1_FAST, "1K", "1K", "720p"),
-            (VIDEO_GEN_VEO_3_1_FAST, "2K", "2K", "1080p"),
-            (VIDEO_GEN_VEO_3_1_FAST, "4K", "2K", "1080p"),
             (VIDEO_GEN_RAY_3_2, "1K", "1K", "720p"),
             (VIDEO_GEN_RAY_3_2, "2K", "2K", "1080p"),
             (VIDEO_GEN_RAY_3_2, "4K", "2K", "1080p"),
@@ -211,12 +177,10 @@ class VideoApiUtilsTest(unittest.TestCase):
         reference = "https://example.com/first.png"
 
         for tool in (
-            VIDEO_GEN_GEMINI_OMNI_1_1,
+            VIDEO_GEN_GEMINI_OMNI_1_2_FLASH,
             VIDEO_GEN_P_VIDEO,
             VIDEO_GEN_SEEDANCE_2_5,
             VIDEO_GEN_SEEDANCE_2_0_FAST,
-            VIDEO_GEN_VEO_3_1,
-            VIDEO_GEN_VEO_3_1_FAST,
         ):
             with self.subTest(tool = tool.id):
                 result = video_api_utils.map_to_model_parameters(
@@ -263,10 +227,8 @@ class VideoApiUtilsTest(unittest.TestCase):
                 self.assertEqual(result.aspect_ratio, "adaptive")
 
         for tool in (
-            VIDEO_GEN_GEMINI_OMNI_1_1,
+            VIDEO_GEN_GEMINI_OMNI_1_2_FLASH,
             VIDEO_GEN_P_VIDEO,
-            VIDEO_GEN_VEO_3_1,
-            VIDEO_GEN_VEO_3_1_FAST,
             VIDEO_GEN_RAY_3_2,
         ):
             with self.subTest(tool = tool.id):
@@ -282,7 +244,7 @@ class VideoApiUtilsTest(unittest.TestCase):
         cases = [
             (VIDEO_GEN_SEEDANCE_2_5, 30),
             (VIDEO_GEN_SEEDANCE_2_0_FAST, 9),
-            (VIDEO_GEN_VEO_3_1, 3),
+            (VIDEO_GEN_GEMINI_OMNI_1_2_FLASH, 6),
         ]
 
         for tool, expected_count in cases:
@@ -300,9 +262,7 @@ class VideoApiUtilsTest(unittest.TestCase):
         references = ["https://example.com/first.png", "https://example.com/second.png"]
 
         for tool in (
-            VIDEO_GEN_GEMINI_OMNI_1_1,
             VIDEO_GEN_P_VIDEO,
-            VIDEO_GEN_VEO_3_1_FAST,
             VIDEO_GEN_RAY_3_2,
         ):
             with self.subTest(tool = tool.id):
@@ -314,36 +274,33 @@ class VideoApiUtilsTest(unittest.TestCase):
                 self.assertEqual(result.image or result.start_image, references[0])
                 self.assertIsNone(result.reference_images)
 
-    def test_map_to_model_parameters_applies_veo_reference_requirements(self):
+    def test_map_to_model_parameters_omni_1_2_flash_with_reference_images(self):
         result = video_api_utils.map_to_model_parameters(
-            VIDEO_GEN_VEO_3_1,
+            VIDEO_GEN_GEMINI_OMNI_1_2_FLASH,
             duration = "short",
             aspect_ratio = "9:16",
             reference_image_urls = ["https://example.com/first.png", "https://example.com/second.png"],
         )
 
-        self.assertEqual(result.duration, 8)
-        self.assertEqual(result.aspect_ratio, "16:9")
+        self.assertEqual(result.duration, 3)
+        self.assertEqual(result.aspect_ratio, "9:16")
 
-    def test_map_to_model_parameters_maps_veo_text_generation(self):
-        for tool in (VIDEO_GEN_VEO_3_1, VIDEO_GEN_VEO_3_1_FAST):
-            with self.subTest(tool = tool.id):
-                result = video_api_utils.map_to_model_parameters(
-                    tool,
-                    prompt = "make a video",
-                    duration = "medium",
-                    aspect_ratio = "9:16",
-                    output_size = "2K",
-                )
+    def test_map_to_model_parameters_omni_1_2_flash_text_generation(self):
+        result = video_api_utils.map_to_model_parameters(
+            VIDEO_GEN_GEMINI_OMNI_1_2_FLASH,
+            prompt = "make a video",
+            duration = "medium",
+            aspect_ratio = "9:16",
+            output_size = "2K",
+        )
 
-                self.assertEqual(result.prompt, "make a video")
-                self.assertEqual(result.duration, 6)
-                self.assertEqual(result.aspect_ratio, "9:16")
-                self.assertEqual(result.size, "2K")
-                self.assertEqual(result.resolution, "1080p")
-                self.assertIsNone(result.image)
-                self.assertIsNone(result.reference_images)
-                self.assertTrue(result.generate_audio)
+        self.assertEqual(result.prompt, "make a video")
+        self.assertEqual(result.duration, 5)
+        self.assertEqual(result.aspect_ratio, "9:16")
+        self.assertEqual(result.size, "2K")
+        self.assertEqual(result.resolution, "1080p")
+        self.assertIsNone(result.image)
+        self.assertIsNone(result.reference_images)
 
     def test_map_to_model_parameters_maps_seedance_text_generation(self):
         cases = [
@@ -420,8 +377,6 @@ class VideoApiUtilsTest(unittest.TestCase):
         for tool in (
             VIDEO_GEN_SEEDANCE_2_5,
             VIDEO_GEN_SEEDANCE_2_0_FAST,
-            VIDEO_GEN_VEO_3_1,
-            VIDEO_GEN_VEO_3_1_FAST,
         ):
             with self.subTest(tool = tool.id):
                 self.assertTrue(video_api_utils.map_to_model_parameters(tool).generate_audio)
@@ -489,8 +444,8 @@ class VideoApiUtilsTest(unittest.TestCase):
     def test_filter_replicate_params_matches_each_provider_schema(self):
         references = ["https://example.com/first.png", "https://example.com/second.png"]
         expected_keys = {
-            VIDEO_GEN_GEMINI_OMNI_1_1.id: {
-                "prompt", "image", "resolution",
+            VIDEO_GEN_GEMINI_OMNI_1_2_FLASH.id: {
+                "prompt", "reference_images", "duration", "resolution",
             },
             VIDEO_GEN_P_VIDEO.id: {
                 "prompt", "image", "duration", "resolution",
@@ -502,24 +457,16 @@ class VideoApiUtilsTest(unittest.TestCase):
             VIDEO_GEN_SEEDANCE_2_0_FAST.id: {
                 "prompt", "reference_images", "duration", "aspect_ratio", "resolution", "generate_audio",
             },
-            VIDEO_GEN_VEO_3_1.id: {
-                "prompt", "reference_images", "duration", "aspect_ratio", "resolution", "generate_audio",
-            },
-            VIDEO_GEN_VEO_3_1_FAST.id: {
-                "prompt", "image", "duration", "resolution", "generate_audio",
-            },
             VIDEO_GEN_RAY_3_2.id: {
                 "prompt", "start_image", "duration", "resolution", "hdr", "exr_export", "loop",
             },
         }
 
         for tool in (
-            VIDEO_GEN_GEMINI_OMNI_1_1,
+            VIDEO_GEN_GEMINI_OMNI_1_2_FLASH,
             VIDEO_GEN_P_VIDEO,
             VIDEO_GEN_SEEDANCE_2_5,
             VIDEO_GEN_SEEDANCE_2_0_FAST,
-            VIDEO_GEN_VEO_3_1,
-            VIDEO_GEN_VEO_3_1_FAST,
             VIDEO_GEN_RAY_3_2,
         ):
             with self.subTest(tool = tool.id):

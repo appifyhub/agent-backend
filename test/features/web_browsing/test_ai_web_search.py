@@ -12,7 +12,7 @@ from xai_sdk.proto import chat_pb2
 from di.di import DI
 from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.external_tool import ToolType
-from features.external_tools.external_tool_library import GEMINI_FLASH_LATEST, GROK_4_3, SONAR
+from features.external_tools.external_tool_library import GEMINI_3_8_FLASH, GROK_4_3, SONAR
 from features.external_tools.external_tool_provider_library import ANTHROPIC
 from util.error_codes import EXTERNAL_EMPTY_RESPONSE, UNSUPPORTED_PROVIDER
 from util.errors import ConfigurationError, ExternalServiceError
@@ -65,7 +65,7 @@ class AIWebSearchGoogleTest(TestCase):
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
         self.di.inject_invoker(domain.user())
-        self.tool = domain.configured_tool(definition = GEMINI_FLASH_LATEST, purpose = ToolType.search)
+        self.tool = domain.configured_tool(definition = GEMINI_3_8_FLASH, purpose = ToolType.search)
         self.client = cast(FakeGoogleAIClient, self.di.base_google_ai_client(self.tool.token.get_secret_value()))
 
     def test_google_path_returns_ai_message_with_sources(self):

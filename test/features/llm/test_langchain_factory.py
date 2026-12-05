@@ -11,14 +11,13 @@ from util.di_utils import di_for_tests
 from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.external_tool import ToolType
 from features.external_tools.external_tool_library import (
-    CLAUDE_4_8_OPUS,
-    CLAUDE_5_1_FABLE,
+    CLAUDE_5_2_FABLE,
     CLAUDE_5_5_HAIKU,
     CLAUDE_5_5_OPUS,
     CLAUDE_5_5_SONNET,
-    GPT_5_6_LUNA,
-    GPT_5_6_SOL,
-    GPT_5_6_TERRA,
+    GPT_6_1_TERRA,
+    GPT_6_2_ASTRA,
+    GPT_6_2_SOL,
     GPT_6_LUNA,
 )
 from features.external_tools.external_tool_provider_library import ANTHROPIC, GOOGLE_AI, OPEN_AI, PERPLEXITY
@@ -47,13 +46,18 @@ class LangchainFactoryTest(TestCase):
         self.assertIsInstance(result, ChatOpenAI)
 
     def test_create_non_reasoning_openai_models_without_reasoning(self):
-        for tool in (GPT_6_LUNA, GPT_5_6_SOL, GPT_5_6_TERRA, GPT_5_6_LUNA):
+        for tool, expected_effort in (
+            (GPT_6_LUNA, "none"),
+            (GPT_6_2_SOL, "low"),
+            (GPT_6_2_ASTRA, "low"),
+            (GPT_6_1_TERRA, "none"),
+        ):
             with self.subTest(tool = tool.id):
                 configured_tool = domain.configured_tool(definition = tool)
 
                 result = create_openai(configured_tool, 4096)
 
-                self.assertEqual(result.reasoning_effort, "none")
+                self.assertEqual(result.reasoning_effort, expected_effort)
 
     def test_create_anthropic_reasoning_model(self):
         configured_tool = domain.configured_tool(
@@ -73,13 +77,22 @@ class LangchainFactoryTest(TestCase):
             CLAUDE_5_5_HAIKU,
             CLAUDE_5_5_SONNET,
             CLAUDE_5_5_OPUS,
-            CLAUDE_5_1_FABLE,
-            CLAUDE_4_8_OPUS,
+            CLAUDE_5_2_FABLE,
         ):
             with self.subTest(tool = tool.id):
                 configured_tool = domain.configured_tool(definition = tool, purpose = ToolType.reasoning)
 
                 result = cast(ChatAnthropic, create(configured_tool, 4096))
+
+                self.assertNotIn("temperature", result.model_fields_set)
+                self.assertIsNone(result.temperature)
+
+    def test_create_gpt_6_2_models_without_temperature(self):
+        for tool in (GPT_6_2_SOL, GPT_6_2_ASTRA):
+            with self.subTest(tool = tool.id):
+                configured_tool = domain.configured_tool(definition = tool)
+
+                result = create_openai(configured_tool, 4096)
 
                 self.assertNotIn("temperature", result.model_fields_set)
                 self.assertIsNone(result.temperature)
@@ -93,6 +106,7 @@ class LangchainFactoryTest(TestCase):
         result = create(configured_tool, 4096)
 
         self.assertIsInstance(result, ChatPerplexity)
+        self.assertTrue(cast(ChatPerplexity, result).use_responses_api)
 
     def test_create_google_ai_chat_model(self):
         configured_tool = domain.configured_tool(

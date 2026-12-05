@@ -20,7 +20,7 @@ from features.chat.chat_agent import ChatAgent
 from features.chat.membership.chat_membership_service import ChatMembershipService
 from features.chat.message.chat_message_repo import ChatMessageRepository
 from features.external_tools.configured_tool import ConfiguredTool
-from features.external_tools.external_tool_library import GPT_5_6_SOL
+from features.external_tools.external_tool_library import GPT_6_2_SOL
 from features.integrations.integrations import resolve_agent_user
 from features.users.user_repo import UserRepository
 from util.config import config
@@ -41,7 +41,7 @@ class ChatAgentTest(TestCase):
     api: FakeTelegramBotAPI
 
     def setUp(self):
-        self.tool = domain.configured_tool(definition = GPT_5_6_SOL)
+        self.tool = domain.configured_tool(definition = GPT_6_2_SOL)
         self.di = self.enterContext(di_for_tests())
         self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(self.tool, max_tokens = 500))
         shortener = cast(FakeUrlShortener, self.di.url_shortener("https://example.com/settings"))

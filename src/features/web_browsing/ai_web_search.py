@@ -64,7 +64,6 @@ class AIWebSearch:
             model = self.__configured_tool.definition.id,
             contents = self.__search_query,
             config = GenerateContentConfig(
-                # the Gemini Flash latest alias is only available on v1beta
                 http_options = HttpOptions(api_version = "v1beta"),
                 tools = [Tool(google_search = GoogleSearch())],
             ),

@@ -7,7 +7,7 @@ from util.di_utils import di_for_tests
 
 from di.di import DI
 from features.external_tools.access_token_resolver import AccessTokenResolver, TokenResolutionError
-from features.external_tools.external_tool_library import GPT_5_6_TERRA
+from features.external_tools.external_tool_library import GPT_6_1_TERRA
 from features.external_tools.external_tool_provider_library import (
     ANTHROPIC,
     COINMARKETCAP,
@@ -126,7 +126,7 @@ class AccessTokenResolverTest(TestCase):
     def test_get_access_token_for_tool_success(self):
         self.di.inject_invoker(stubs.domain.user())
 
-        tool = GPT_5_6_TERRA
+        tool = GPT_6_1_TERRA
 
         token = self.resolver.get_access_token_for_tool(tool)
 
@@ -153,7 +153,7 @@ class AccessTokenResolverTest(TestCase):
     def test_require_access_token_for_tool_success(self):
         self.di.inject_invoker(stubs.domain.user())
 
-        tool = GPT_5_6_TERRA
+        tool = GPT_6_1_TERRA
 
         token = self.resolver.require_access_token_for_tool(tool)
 
@@ -164,7 +164,7 @@ class AccessTokenResolverTest(TestCase):
         user_without_token = stubs.domain.user(open_ai_key = None, credit_balance = 0.0)
         self.di.inject_invoker(user_without_token)
 
-        tool = GPT_5_6_TERRA
+        tool = GPT_6_1_TERRA
 
         with self.assertRaises(TokenResolutionError):
             self.resolver.require_access_token_for_tool(tool)
