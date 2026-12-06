@@ -334,6 +334,26 @@ def http_json_response(payload: Any, status_code: int = 200, url: str = "https:/
     return response
 
 
+def perplexity_agent_response(answer: str, search_count: int | None = None, source_url: str | None = None) -> Response:
+    output = [{
+        "id": "message-1", "type": "message", "role": "assistant", "status": "completed",
+        "content": [{"type": "output_text", "text": answer}],
+    }]
+    if source_url is not None:
+        output.insert(0, {
+            "type": "search_results",
+            "results": [{"id": 1, "url": source_url, "title": "Example article", "snippet": "An example."}],
+        })
+    output_tokens = 3 if answer else 0
+    usage: dict[str, Any] = {"input_tokens": 12, "output_tokens": output_tokens, "total_tokens": 12 + output_tokens}
+    if search_count is not None:
+        usage["tool_calls_details"] = {"search_web": {"invocation": search_count}}
+    return http_json_response({
+        "id": "response-1", "object": "response", "model": "perplexity/sonar", "status": "completed",
+        "created_at": 1, "output": output, "usage": usage,
+    })
+
+
 def provider_http_error(status_code: int, body: dict[str, Any] | str) -> HTTPError:
     if isinstance(body, str):
         response = http_response(content = body.encode("utf-8"), status_code = status_code)

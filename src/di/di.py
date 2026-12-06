@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from google.genai import Client as GoogleSDKClient
     from langchain_core.documents import Document
     from langchain_core.language_models import BaseChatModel
+    from langchain_perplexity import ChatPerplexity
     from openai import OpenAI
     from pyuploadcare import Uploadcare
     from replicate import Replicate as ReplicateSDKClient
@@ -824,12 +825,14 @@ class DI:
 
     # === Features & Dynamic Instances ===
 
-    # noinspection PyMethodMayBeStatic
     @dependency()
-    def base_chat_langchain_model(self, configured_tool: ConfiguredTool, max_tokens: int) -> "BaseChatModel":
+    def base_chat_langchain_model(self, configured_tool: ConfiguredTool) -> "BaseChatModel":
         from features.llm import langchain_factory
 
-        return langchain_factory.create(configured_tool, max_tokens)
+        membership = None
+        if self._invoker_id is not None and (chat := self.invoker_chat) is not None:
+            membership = self.chat_membership_service.get(self.invoker.id, chat.chat_id)
+        return langchain_factory.create(configured_tool, membership)
 
     @dependency()
     def chat_langchain_model(
@@ -838,16 +841,32 @@ class DI:
     ) -> "ChatModelUsageTrackingDecorator":
         from features.accounting.usage.decorators.chat_model_usage_tracking_decorator import ChatModelUsageTrackingDecorator
 
-        resolved_max_tokens = self.__resolve_max_output_tokens(configured_tool)
-        base_model = self.base_chat_langchain_model(configured_tool, resolved_max_tokens)
         return ChatModelUsageTrackingDecorator(
-            base_model,
+            self.base_chat_langchain_model(configured_tool),
             self.usage_tracking_service,
             self.spending_service,
             configured_tool,
             self.rollback_db_session,
-            resolved_max_tokens,
         )
+
+    @dependency()
+    def perplexity_search_model(self, configured_tool: ConfiguredTool) -> "ChatPerplexity":
+        from langchain_perplexity import ChatPerplexity
+
+        from features.accounting.usage.decorators.perplexity_search_usage_tracking_decorator import (
+            PerplexitySearchUsageTrackingDecorator,
+        )
+
+        model = cast(ChatPerplexity, self.base_chat_langchain_model(configured_tool))
+        model.disable_streaming = True
+        model.client.responses = PerplexitySearchUsageTrackingDecorator(
+            wrapped_responses = model.client.responses,
+            tracking_service = self.usage_tracking_service,
+            spending_service = self.spending_service,
+            configured_tool = configured_tool,
+            rollback_db_session = self.rollback_db_session,
+        )
+        return model
 
     # noinspection PyMethodMayBeStatic
     @dependency()
@@ -1395,13 +1414,3 @@ class DI:
             include_platform_handle, include_full_name,
             request_type_str, configured_tool, self,
         )
-
-    # === Private Helpers ===
-
-    def __resolve_max_output_tokens(self, configured_tool: ConfiguredTool) -> int:
-        multiplier = configured_tool.purpose.output_token_multiplier
-        if self._invoker is not None and self._invoker_chat is not None:
-            membership = self.chat_membership_service.get(self._invoker.id, self._invoker_chat.chat_id)
-            if membership is not None:
-                return int(membership.max_output_tokens * multiplier)
-        return int(config.default_max_output_tokens * multiplier)

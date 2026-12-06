@@ -33,7 +33,7 @@ class WhatsAppUpdateResponderTest(TestCase):
             chat_type = ChatConfigDB.ChatType.whatsapp,
         ))
         self.api = cast(FakeWhatsAppBotAPI, self.di.whatsapp_bot_api)
-        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(domain.configured_tool(), max_tokens = 500))
+        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(domain.configured_tool()))
         self.addCleanup(setattr, config, "chat_burst_quiet_period_s", config.chat_burst_quiet_period_s)
         config.chat_burst_quiet_period_s = 0
 

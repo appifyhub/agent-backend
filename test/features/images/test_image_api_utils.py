@@ -1,7 +1,6 @@
 import unittest
 
 from features.external_tools.external_tool_library import (
-    IMAGE_FLUX_2_PRO,
     IMAGE_FLUX_3,
     IMAGE_GOOGLE_NANO_BANANA_2_1,
     IMAGE_GPT_IMAGE_2_6_FLARE,
@@ -16,10 +15,10 @@ from features.images import image_api_utils
 class ImageApiUtilsTest(unittest.TestCase):
 
     def test_resolve_aspect_ratio_omitted_defaults_by_reference_presence(self):
-        self.assertEqual(image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_2_PRO, None), "2:3")
+        self.assertEqual(image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_3, None), "2:3")
         self.assertEqual(
             image_api_utils.resolve_aspect_ratio(
-                IMAGE_FLUX_2_PRO, None, ["https://example.com/image.png"],
+                IMAGE_FLUX_3, None, ["https://example.com/image.png"],
             ),
             "match_input_image",
         )
@@ -28,24 +27,24 @@ class ImageApiUtilsTest(unittest.TestCase):
         for aspect_ratio in image_api_utils.VALID_ASPECT_RATIOS:
             with self.subTest(aspect_ratio = aspect_ratio):
                 self.assertEqual(
-                    image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_2_PRO, aspect_ratio),
+                    image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_3, aspect_ratio),
                     aspect_ratio,
                 )
 
     def test_resolve_aspect_ratio_match_input_image_requires_references(self):
         self.assertEqual(
             image_api_utils.resolve_aspect_ratio(
-                IMAGE_FLUX_2_PRO, "match_input_image", ["https://example.com/image.png"],
+                IMAGE_FLUX_3, "match_input_image", ["https://example.com/image.png"],
             ),
             "match_input_image",
         )
         self.assertEqual(
-            image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_2_PRO, "match_input_image"),
+            image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_3, "match_input_image"),
             "2:3",
         )
 
     def test_resolve_aspect_ratio_ignores_surrounding_whitespace(self):
-        result = image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_2_PRO, "  1 \t:\t 1  ")
+        result = image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_3, "  1 \t:\t 1  ")
         self.assertEqual(result, "1:1")
 
     def test_resolve_aspect_ratio_maps_unsupported_to_closest_supported(self):
@@ -53,7 +52,7 @@ class ImageApiUtilsTest(unittest.TestCase):
         for requested, expected in cases:
             with self.subTest(requested = requested):
                 self.assertEqual(
-                    image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_2_PRO, requested),
+                    image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_3, requested),
                     expected,
                 )
 
@@ -61,20 +60,20 @@ class ImageApiUtilsTest(unittest.TestCase):
         for requested in ["2x3", "2:3:4", "a:b", "2:0"]:
             with self.subTest(requested = requested):
                 self.assertEqual(
-                    image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_2_PRO, requested),
+                    image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_3, requested),
                     "2:3",
                 )
 
     def test_resolve_aspect_ratio_unparseable_with_references_uses_input_image_default(self):
         input_urls = ["https://example.com/image.png"]
-        result = image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_2_PRO, "invalid", input_urls)
+        result = image_api_utils.resolve_aspect_ratio(IMAGE_FLUX_3, "invalid", input_urls)
         self.assertEqual(result, "match_input_image")
 
     def test_map_to_model_parameters_multi_image_model_uses_list_fields(self):
         input_urls = ["https://example.com/one.png", "https://example.com/two.png"]
 
         result = image_api_utils.map_to_model_parameters(
-            tool = IMAGE_FLUX_2_PRO,  # max_input_images = 8
+            tool = IMAGE_FLUX_3,
             prompt = "test prompt",
             aspect_ratio = "1:1",
             output_size = "2K",
@@ -203,15 +202,3 @@ class ImageApiUtilsTest(unittest.TestCase):
             "output_format": "png",
             "image_input": input_urls,
         })
-
-    def test_filter_replicate_params_allowlisted_model_filters_to_allowed_set(self):
-        parameters = image_api_utils.map_to_model_parameters(IMAGE_FLUX_2_PRO, prompt = "test")
-
-        result = image_api_utils.filter_replicate_params(IMAGE_FLUX_2_PRO, parameters)
-
-        self.assertEqual(result["prompt"], "test")
-        self.assertIn("resolution", result)
-        self.assertIn("safety_tolerance", result)
-        self.assertNotIn("size", result)
-        self.assertNotIn("quality", result)
-        self.assertNotIn("num_inference_steps", result)

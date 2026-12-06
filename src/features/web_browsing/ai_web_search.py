@@ -1,5 +1,5 @@
 from google.genai.types import GenerateContentConfig, GoogleSearch, HttpOptions, Tool
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from xai_sdk.chat import system, user
 from xai_sdk.tools import web_search, x_search
 
@@ -15,7 +15,7 @@ from features.web_browsing.search_source_formatter import (
 )
 from util import log
 from util.config import config
-from util.error_codes import EXTERNAL_EMPTY_RESPONSE, LLM_UNEXPECTED_RESPONSE, UNSUPPORTED_PROVIDER
+from util.error_codes import EXTERNAL_EMPTY_RESPONSE, UNSUPPORTED_PROVIDER
 from util.errors import ConfigurationError, ExternalServiceError
 
 
@@ -46,15 +46,13 @@ class AIWebSearch:
 
     def __search_with_perplexity(self) -> AIMessage:
         system_prompt = prompt_resolvers.sentient_web_search(self.__di.invoker_chat)
-        llm_input: list[BaseMessage] = [SystemMessage(system_prompt), HumanMessage(self.__search_query)]
-        llm = self.__di.chat_langchain_model(self.__configured_tool)
-        response = llm.invoke(llm_input)
-        if not isinstance(response, AIMessage):
-            raise ExternalServiceError(f"Received a non-AI message from LLM: {response}", LLM_UNEXPECTED_RESPONSE)
-        if not response.content:
-            raise ExternalServiceError("AI web search returned empty content", EXTERNAL_EMPTY_RESPONSE)
-        sources = format_sources_from_perplexity(response.additional_kwargs, self.__di)
-        content = str(response.content) + sources
+        messages = [SystemMessage(system_prompt), HumanMessage(self.__search_query)]
+        model = self.__di.perplexity_search_model(self.__configured_tool).bind_tools([{"type": "web_search"}])
+        response = model.invoke(messages)
+        if not response.text:
+            raise ExternalServiceError("Perplexity search returned empty content", EXTERNAL_EMPTY_RESPONSE)
+
+        content = response.text + format_sources_from_perplexity(response.additional_kwargs, self.__di)
         log.d(f"Finished Perplexity web search, result size is {len(content)} characters")
         return AIMessage(content = content)
 
@@ -64,7 +62,6 @@ class AIWebSearch:
             model = self.__configured_tool.definition.id,
             contents = self.__search_query,
             config = GenerateContentConfig(
-                # the Gemini Flash latest alias is only available on v1beta
                 http_options = HttpOptions(api_version = "v1beta"),
                 tools = [Tool(google_search = GoogleSearch())],
             ),
