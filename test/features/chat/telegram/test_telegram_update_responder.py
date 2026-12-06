@@ -26,7 +26,7 @@ class TelegramUpdateResponderTest(TestCase):
         self.di.user_repo.save(domain.user())
         self.di.chat_config_repo.save(domain.chat_config(external_id = "123456789"))
         self.api = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
-        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(domain.configured_tool(), max_tokens = 500))
+        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(domain.configured_tool()))
         self.addCleanup(setattr, config, "chat_burst_quiet_period_s", config.chat_burst_quiet_period_s)
         config.chat_burst_quiet_period_s = 0
 

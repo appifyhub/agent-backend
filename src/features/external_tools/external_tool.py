@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from features.images.image_size_utils import normalize_image_size_category
+from util.config import config
 
 
 @dataclass(frozen = True)
@@ -24,6 +25,7 @@ class CostEstimate:
     api_call: float | None = None
     second_of_runtime: float | None = None
     web_search_query: float | None = None
+    pricing_url: str = config.website_url
 
     def get_minimum_for(
         self,

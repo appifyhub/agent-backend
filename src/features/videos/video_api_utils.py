@@ -2,13 +2,11 @@ from dataclasses import asdict, dataclass, replace
 
 from features.external_tools.external_tool import ExternalTool
 from features.external_tools.external_tool_library import (
-    VIDEO_GEN_GEMINI_OMNI_1_1,
+    VIDEO_GEN_GEMINI_OMNI_1_2_FLASH,
     VIDEO_GEN_P_VIDEO,
     VIDEO_GEN_RAY_3_2,
     VIDEO_GEN_SEEDANCE_2_0_FAST,
     VIDEO_GEN_SEEDANCE_2_5,
-    VIDEO_GEN_VEO_3_1,
-    VIDEO_GEN_VEO_3_1_FAST,
 )
 from features.images.image_size_utils import convert_size_to_k, resolve_closest_aspect_ratio
 from util import log
@@ -17,15 +15,15 @@ DEFAULT_ASPECT_RATIO = "16:9"
 
 P_VIDEO_ASPECT_RATIOS = ["9:16", "2:3", "3:4", "1:1", "4:3", "3:2", "16:9"]
 SEEDANCE_ASPECT_RATIOS = ["9:16", "3:4", "1:1", "4:3", "16:9", "21:9"]
-VEO_ASPECT_RATIOS = ["9:16", "16:9"]
+OMNI_ASPECT_RATIOS = ["9:16", "16:9"]
 RAY_ASPECT_RATIOS = ["9:16", "3:4", "1:1", "4:3", "16:9", "21:9"]
-VALID_ASPECT_RATIOS = list(dict.fromkeys(P_VIDEO_ASPECT_RATIOS + SEEDANCE_ASPECT_RATIOS + VEO_ASPECT_RATIOS + RAY_ASPECT_RATIOS))
+VALID_ASPECT_RATIOS = list(dict.fromkeys(P_VIDEO_ASPECT_RATIOS + SEEDANCE_ASPECT_RATIOS + OMNI_ASPECT_RATIOS + RAY_ASPECT_RATIOS))
 
 VALID_DURATIONS = {"short", "medium", "long"}
 
 ALLOWED_REPLICATE_PARAMS: dict[str, set[str]] = {
-    VIDEO_GEN_GEMINI_OMNI_1_1.id: {
-        "prompt", "image", "aspect_ratio", "resolution",
+    VIDEO_GEN_GEMINI_OMNI_1_2_FLASH.id: {
+        "prompt", "image", "reference_images", "duration", "aspect_ratio", "resolution",
     },
     VIDEO_GEN_P_VIDEO.id: {
         "prompt", "image", "duration", "aspect_ratio", "resolution",
@@ -36,12 +34,6 @@ ALLOWED_REPLICATE_PARAMS: dict[str, set[str]] = {
     },
     VIDEO_GEN_SEEDANCE_2_0_FAST.id: {
         "prompt", "image", "reference_images", "duration", "aspect_ratio", "resolution", "generate_audio",
-    },
-    VIDEO_GEN_VEO_3_1.id: {
-        "prompt", "image", "reference_images", "duration", "aspect_ratio", "resolution", "generate_audio",
-    },
-    VIDEO_GEN_VEO_3_1_FAST.id: {
-        "prompt", "image", "duration", "aspect_ratio", "resolution", "generate_audio",
     },
     VIDEO_GEN_RAY_3_2.id: {
         "prompt", "start_image", "duration", "aspect_ratio", "resolution", "hdr", "exr_export", "loop",
@@ -99,7 +91,7 @@ def map_to_model_parameters(
         reference_images = multi_images,
     )
 
-    if tool == VIDEO_GEN_GEMINI_OMNI_1_1:
+    if tool == VIDEO_GEN_GEMINI_OMNI_1_2_FLASH:
         return unified_params
     elif tool == VIDEO_GEN_P_VIDEO:
         size = "2K" if normalized_size == "4K" else normalized_size
@@ -118,10 +110,6 @@ def map_to_model_parameters(
         return replace(unified_params, size = "1K", resolution = "720p", generate_audio = True)
     elif tool == VIDEO_GEN_SEEDANCE_2_0_FAST:
         return replace(unified_params, size = "1K", resolution = "720p", generate_audio = True)
-    elif tool in (VIDEO_GEN_VEO_3_1, VIDEO_GEN_VEO_3_1_FAST):
-        size = "2K" if normalized_size == "4K" else normalized_size
-        resolution = "1080p" if size == "2K" else "720p"
-        return replace(unified_params, size = size, resolution = resolution, generate_audio = True)
     elif tool == VIDEO_GEN_RAY_3_2:
         size = "2K" if normalized_size == "4K" else normalized_size
         resolution = "1080p" if size == "2K" else "720p"
@@ -158,14 +146,10 @@ def resolve_duration(
     if semantic_duration not in VALID_DURATIONS:
         semantic_duration = "medium"
 
-    if tool == VIDEO_GEN_GEMINI_OMNI_1_1:
-        return 10
+    if tool == VIDEO_GEN_GEMINI_OMNI_1_2_FLASH:
+        return {"short": 3, "medium": 5, "long": 10}[semantic_duration]
     elif tool in (VIDEO_GEN_P_VIDEO, VIDEO_GEN_SEEDANCE_2_5, VIDEO_GEN_SEEDANCE_2_0_FAST):
         return {"short": 4, "medium": 5, "long": 10}[semantic_duration]
-    elif tool == VIDEO_GEN_VEO_3_1 and has_reference_images:
-        return 8
-    elif tool in (VIDEO_GEN_VEO_3_1, VIDEO_GEN_VEO_3_1_FAST):
-        return {"short": 4, "medium": 6, "long": 8}[semantic_duration]
     elif tool == VIDEO_GEN_RAY_3_2:
         if has_input_image or has_reference_images:
             return 5
@@ -182,12 +166,9 @@ def resolve_aspect_ratio(
 ) -> str | None:
     references = reference_image_urls or []
     has_single_user_image = bool(references) and (len(references) == 1 or tool.max_input_images == 1)
-    has_user_images = len(references) > 1 and tool.max_input_images > 1
 
     if has_single_user_image and tool in (VIDEO_GEN_P_VIDEO, VIDEO_GEN_RAY_3_2):
         return None
-    if has_user_images and tool == VIDEO_GEN_VEO_3_1:
-        return "16:9"
 
     if not aspect_ratio:
         if not references:
@@ -209,8 +190,8 @@ def resolve_aspect_ratio(
         supported_aspect_ratios = P_VIDEO_ASPECT_RATIOS
     elif tool in (VIDEO_GEN_SEEDANCE_2_5, VIDEO_GEN_SEEDANCE_2_0_FAST):
         supported_aspect_ratios = SEEDANCE_ASPECT_RATIOS
-    elif tool in (VIDEO_GEN_GEMINI_OMNI_1_1, VIDEO_GEN_VEO_3_1, VIDEO_GEN_VEO_3_1_FAST):
-        supported_aspect_ratios = VEO_ASPECT_RATIOS
+    elif tool == VIDEO_GEN_GEMINI_OMNI_1_2_FLASH:
+        supported_aspect_ratios = OMNI_ASPECT_RATIOS
     elif tool == VIDEO_GEN_RAY_3_2:
         supported_aspect_ratios = RAY_ASPECT_RATIOS
     else:

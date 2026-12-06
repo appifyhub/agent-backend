@@ -14,7 +14,7 @@ from di.di import DI
 from features.chat.config.chat_config import ChatConfigDB
 from features.chat.config.chat_config_repo import ChatConfigRepository
 from features.external_tools.configured_tool import ConfiguredTool
-from features.external_tools.external_tool_library import GPT_5_6_SOL
+from features.external_tools.external_tool_library import GPT_6_2_SOL
 from features.integrations.integrations import resolve_agent_user, resolve_external_id
 from features.users.user_repo import UserRepository
 from util.error_codes import UNEXPECTED_ERROR
@@ -31,9 +31,9 @@ class DevAnnouncementsServiceTest(TestCase):
     api: FakeTelegramBotAPI
 
     def setUp(self):
-        self.tool = domain.configured_tool(definition = GPT_5_6_SOL)
+        self.tool = domain.configured_tool(definition = GPT_6_2_SOL)
         self.di = self.enterContext(di_for_tests())
-        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(self.tool, max_tokens = 500))
+        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(self.tool))
         self.api = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
         self.chats = self.di.chat_config_repo
         self.users = self.di.user_repo

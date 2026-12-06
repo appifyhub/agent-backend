@@ -29,7 +29,7 @@ from util.error_codes import (
 )
 from util.errors import ConfigurationError, ExternalServiceError
 
-PROCESS_TIMEOUT_SECONDS = 300
+PROCESS_TIMEOUT_SECONDS = 420
 OUTPUT_FRAME_RATE = 30
 MASK_SCALE = 4
 

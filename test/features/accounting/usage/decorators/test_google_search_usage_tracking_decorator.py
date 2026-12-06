@@ -11,7 +11,7 @@ from di.di import DI
 from features.accounting.usage.decorators.google_search_usage_tracking_decorator import GoogleSearchUsageTrackingDecorator
 from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.external_tool import ToolType
-from features.external_tools.external_tool_library import GEMINI_FLASH_LATEST
+from features.external_tools.external_tool_library import GEMINI_3_8_FLASH
 from features.users.user import User
 from util.config import config
 from util.error_codes import INSUFFICIENT_CREDITS, UNEXPECTED_ERROR
@@ -31,7 +31,7 @@ class GoogleSearchUsageTrackingDecoratorTest(TestCase):
         self.user = self.di.user_repo.save(stubs.domain.user())
         self.di.inject_invoker(self.user)
         self.tool = stubs.domain.configured_tool(
-            definition = stubs.domain.external_tool(id = GEMINI_FLASH_LATEST.id),
+            definition = stubs.domain.external_tool(id = GEMINI_3_8_FLASH.id),
             purpose = ToolType.search,
             uses_credits = True,
         )

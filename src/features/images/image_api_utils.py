@@ -2,8 +2,6 @@ from dataclasses import asdict, dataclass, replace
 
 from features.external_tools.external_tool import ExternalTool
 from features.external_tools.external_tool_library import (
-    IMAGE_FLUX_2_MAX,
-    IMAGE_FLUX_2_PRO,
     IMAGE_FLUX_3,
     IMAGE_GOOGLE_NANO_BANANA_2_1,
     IMAGE_GOOGLE_NANO_BANANA_PRO,
@@ -11,14 +9,13 @@ from features.external_tools.external_tool_library import (
     IMAGE_GPT_IMAGE_2_6_SUNBURST,
     IMAGE_GROK_IMAGINE,
     IMAGE_GROK_IMAGINE_2,
-    IMAGE_SEEDREAM_4,
     IMAGE_SEEDREAM_4_5,
     IMAGE_SEEDREAM_5_PRO,
     NANO_BANANA_2_1,
     NANO_BANANA_2_LITE,
     NANO_BANANA_PRO,
 )
-from features.images.image_size_utils import convert_size_to_k, convert_size_to_mp, resolve_closest_aspect_ratio
+from features.images.image_size_utils import convert_size_to_k, resolve_closest_aspect_ratio
 from util import log
 
 VALID_ASPECT_RATIOS = [
@@ -32,14 +29,6 @@ VALID_ASPECT_RATIOS = [
 ]
 
 ALLOWED_REPLICATE_PARAMS: dict[str, set[str]] = {
-    IMAGE_FLUX_2_PRO.id: {
-        "prompt", "input_images", "aspect_ratio", "resolution",
-        "output_format", "output_quality", "safety_tolerance",
-    },
-    IMAGE_FLUX_2_MAX.id: {
-        "prompt", "input_images", "aspect_ratio", "resolution",
-        "output_format", "output_quality", "safety_tolerance",
-    },
     IMAGE_FLUX_3.id: {
         "prompt", "images", "aspect_ratio", "resolution", "grounding",
         "safety_tolerance", "output_format", "output_quality",
@@ -138,11 +127,7 @@ def map_to_model_parameters(
         images = multi_images,
     )
 
-    if tool == IMAGE_FLUX_2_PRO:
-        return replace(unified_params, resolution = convert_size_to_mp(unified_params.size), safety_tolerance = 5)
-    elif tool == IMAGE_FLUX_2_MAX:
-        return replace(unified_params, resolution = convert_size_to_mp(unified_params.size), safety_tolerance = 5)
-    elif tool == IMAGE_FLUX_3:
+    if tool == IMAGE_FLUX_3:
         ar = "auto" if unified_params.aspect_ratio == "match_input_image" else unified_params.aspect_ratio
         normalized_size = convert_size_to_k(unified_params.size)
         clamped_size = normalized_size if normalized_size in {"1K", "2K", "4K"} else "2K"
@@ -163,8 +148,6 @@ def map_to_model_parameters(
         return replace(unified_params, resolution = convert_size_to_k(unified_params.size))
     elif tool == IMAGE_GOOGLE_NANO_BANANA_2_1:
         return replace(unified_params, resolution = convert_size_to_k(unified_params.size))
-    elif tool == IMAGE_SEEDREAM_4:
-        return replace(unified_params, size = convert_size_to_k(unified_params.size))
     elif tool == IMAGE_SEEDREAM_4_5:
         normalized_size = convert_size_to_k(unified_params.size)
         clamped_size = "2K" if normalized_size == "1K" else normalized_size

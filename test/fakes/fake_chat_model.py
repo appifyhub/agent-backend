@@ -16,6 +16,7 @@ class FakeChatModel:
     responses: deque[BaseMessage | Exception | Callable[[], BaseMessage]]
     prompts: list[list[BaseMessage]]
     invocations: list[tuple[RunnableConfig | None, dict[str, Any]]]
+    max_tokens: int = 4096
     _llm_type: str = "fake-chat-model"
 
     def __init__(self):

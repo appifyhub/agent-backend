@@ -19,7 +19,7 @@ from util.di_utils import di_for_tests
 from di.di import DI
 from features.chat.llm_tools.llm_tool_library import render_social_post
 from features.external_tools.external_tool import ToolType
-from features.external_tools.external_tool_library import GPT_5_6_TERRA, X_READ_POST
+from features.external_tools.external_tool_library import GPT_6_1_TERRA, X_READ_POST
 from features.social_cards import card_template
 from features.social_cards.providers.twitter_social_post_provider import TwitterSocialPostProvider
 from features.social_cards.social_card_models import SocialCardMode, SocialMediaKind
@@ -54,9 +54,9 @@ class SocialCardOrchestratorTest(TestCase):
         self.bot = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
         self.shortener = cast(FakeUrlShortener, self.di.url_shortener(self.post_url))
         api_tool = stubs.domain.configured_tool(definition = X_READ_POST, purpose = ToolType.api_twitter)
-        vision_tool = stubs.domain.configured_tool(definition = GPT_5_6_TERRA, purpose = ToolType.vision)
+        vision_tool = stubs.domain.configured_tool(definition = GPT_6_1_TERRA, purpose = ToolType.vision)
         self.orchestrator = self.di.social_card_orchestrator([api_tool], vision_tool)
-        self.provider = cast(TwitterSocialPostProvider, self.di.social_post_provider(TwitterSocialPostProvider, api_tool, vision_tool))
+        self.provider = cast(TwitterSocialPostProvider, self.di.social_post_provider(TwitterSocialPostProvider, api_tool, vision_tool))  # ruff: ignore[line-too-long]
         self.tweet = stubs.external.tweet_data(
             user = stubs.external.tweet_user_data(profile_image_url = None), media = [], link_previews = [],
         )
@@ -139,7 +139,7 @@ class SocialCardOrchestratorTest(TestCase):
         media = stubs.external.tweet_media_item(url = "https://pbs.twimg.com/news_img/123/photo?format=png&name=orig")
         self.tweet.media = [media]
         self.http.responses[self.api_url].append(stubs.external.http_json_response(stubs.external.x_tweet_response(self.tweet)))
-        self.http.responses[media.url].append(stubs.external.http_response(content = stubs.external.image_bytes(color = photo_color)))
+        self.http.responses[media.url].append(stubs.external.http_response(content = stubs.external.image_bytes(color = photo_color)))  # ruff: ignore[line-too-long]
 
         result = self.orchestrator.execute(self.post_url)
 

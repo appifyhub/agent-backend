@@ -39,7 +39,7 @@ class ChatAttachmentProcessorTest(TestCase):
         self.attachments = self.di.chat_attachment_service
         self.cache = self.di.tools_cache_repo
         tool = domain.configured_tool()
-        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(tool, max_tokens = 500))
+        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(tool))
         self.http = cast(FakeHTTPClient, self.di.http_client())
         self.openai = cast(FakeOpenAIClient, self.di.base_open_ai_client(tool))
         # signed links vary with their issuance time; match the public download endpoint
