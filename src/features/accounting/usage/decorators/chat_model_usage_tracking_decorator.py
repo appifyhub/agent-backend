@@ -4,6 +4,7 @@ from typing import Any, Callable, Sequence
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.runnables import Runnable, RunnableConfig
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 from features.accounting.spending.spending_service import SpendingService
 from features.accounting.usage.llm_usage_stats import LLMUsageStats
@@ -95,14 +96,13 @@ class ChatModelUsageTrackingDecorator:
         spending_service: SpendingService,
         configured_tool: ConfiguredTool,
         rollback_db_session: Callable[[], None],
-        max_tokens: int,
     ):
         self.__wrapped_model = wrapped_model
         self.__tracking_service = tracking_service
         self.__spending_service = spending_service
         self.__configured_tool = configured_tool
         self.__rollback_db_session = rollback_db_session
-        self.__max_tokens = max_tokens
+        self.__max_tokens = getattr(wrapped_model, "max_output_tokens" if isinstance(wrapped_model, ChatGoogleGenerativeAI) else "max_tokens")  # ruff: ignore[line-too-long]
 
     def invoke(self, input: LanguageModelInput, config: RunnableConfig | None = None, **kwargs) -> AIMessage:
         self.__spending_service.validate_pre_flight(self.__configured_tool, self.__max_tokens, str(input))

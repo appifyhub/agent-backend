@@ -48,7 +48,7 @@ class MessageBurstServiceTest(TestCase):
             ingestion_order = 1,
         ))
         self.ingested = domain.ingested_chat_message(chat = chat, author = author, message = message, raw_message_text = "hello")
-        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(domain.configured_tool(), max_tokens = 500))
+        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(domain.configured_tool()))
         self.telegram = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
         self.whatsapp = cast(FakeWhatsAppBotAPI, self.di.whatsapp_bot_api)
         self.service = self.di.message_burst_service

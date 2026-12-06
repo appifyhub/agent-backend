@@ -33,7 +33,7 @@ class DevAnnouncementsServiceTest(TestCase):
     def setUp(self):
         self.tool = domain.configured_tool(definition = GPT_6_2_SOL)
         self.di = self.enterContext(di_for_tests())
-        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(self.tool, max_tokens = 500))
+        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(self.tool))
         self.api = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
         self.chats = self.di.chat_config_repo
         self.users = self.di.user_repo

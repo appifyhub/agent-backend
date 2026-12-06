@@ -33,7 +33,7 @@ class ChatModelUsageTrackingDecoratorTest(TestCase):
             definition = stubs.domain.external_tool(id = GPT_6_1_TERRA.id),
             uses_credits = True,
         )
-        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(self.tool, max_tokens = 4096))
+        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(self.tool))
         self.decorator = self.di.chat_langchain_model(self.tool)
         self.addCleanup(setattr, config, "usage_maintenance_fee_credits", config.usage_maintenance_fee_credits)
         config.usage_maintenance_fee_credits = 1.0

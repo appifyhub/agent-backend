@@ -5,6 +5,7 @@ from langchain_openai import ChatOpenAI
 from langchain_perplexity import ChatPerplexity
 from langchain_xai import ChatXAI
 
+from features.chat.membership.chat_membership import ChatMembership
 from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.external_tool import ExternalTool, ToolType
 from features.external_tools.external_tool_library import (
@@ -12,10 +13,16 @@ from features.external_tools.external_tool_library import (
     CLAUDE_5_5_HAIKU,
     CLAUDE_5_5_OPUS,
     CLAUDE_5_5_SONNET,
+    GEMINI_3_5_FLASH_LITE,
+    GEMINI_3_8_FLASH,
+    GEMINI_4_CARBON,
+    GEMINI_4_HYDROGEN,
+    GEMINI_4_NEON,
     GPT_6_1_TERRA,
     GPT_6_2_ASTRA,
     GPT_6_2_SOL,
     GPT_6_LUNA,
+    SONAR,
 )
 from features.external_tools.external_tool_provider_library import (
     ANTHROPIC,
@@ -33,8 +40,14 @@ NO_TEMPERATURE_MODELS = {
     CLAUDE_5_5_HAIKU.id,
     CLAUDE_5_5_OPUS.id,
     CLAUDE_5_5_SONNET.id,
+    GEMINI_3_5_FLASH_LITE.id,
+    GEMINI_3_8_FLASH.id,
+    GEMINI_4_CARBON.id,
+    GEMINI_4_HYDROGEN.id,
+    GEMINI_4_NEON.id,
     GPT_6_2_SOL.id,
     GPT_6_2_ASTRA.id,
+    SONAR.id,
 }
 
 NO_REASONING_MODELS = {
@@ -48,9 +61,11 @@ LOW_REASONING_MODELS = {
 }
 
 
-def create(configured_tool: ConfiguredTool, max_tokens: int) -> BaseChatModel:
+def create(configured_tool: ConfiguredTool, membership: ChatMembership | None = None) -> BaseChatModel:
     definition = configured_tool.definition
     purpose = configured_tool.purpose
+    limit = membership.max_output_tokens if membership is not None else config.default_max_output_tokens
+    max_tokens = int(limit * purpose.output_token_multiplier)
 
     temperature = __normalize_temperature(purpose.temperature_percent, definition)
     model_args = {
@@ -90,8 +105,6 @@ def __normalize_temperature(temperature_percent: float, tool: ExternalTool) -> f
             return temperature_percent * 2
         case ANTHROPIC.id:
             return temperature_percent * 1
-        case PERPLEXITY.id:
-            return temperature_percent * 2
         case GOOGLE_AI.id:
             return temperature_percent * 2
         case XAI.id:

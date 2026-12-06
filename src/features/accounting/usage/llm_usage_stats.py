@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage
 
 
 @dataclass
@@ -17,10 +17,14 @@ class LLMUsageStats:
         # extract the metadata dictionary from the LLM response
         metadata = getattr(response, "response_metadata", None) or {}
         usage = metadata.get("token_usage") or metadata.get("usage") or {}
-        if not usage:
-            usage_metadata = getattr(response, "usage_metadata", None)
-            if usage_metadata:
-                usage = dict(usage_metadata) if hasattr(usage_metadata, "__dict__") else usage_metadata
+        if not usage and isinstance(response, AIMessage) and (standard_usage := response.usage_metadata):
+            # LangChain's normalized counts are authoritative, including a reported zero.
+            normalized = cls(
+                input_tokens = standard_usage["input_tokens"],
+                output_tokens = standard_usage["output_tokens"],
+                total_tokens = standard_usage["total_tokens"],
+            )
+            return cls.decorate_with_perplexity_stats(normalized, standard_usage)
         if not usage and any(key in metadata for key in ["input_tokens", "output_tokens", "total_tokens"]):
             usage_keys = ["input_tokens", "output_tokens", "total_tokens", "output_token_details"]
             usage = {k: v for k, v in metadata.items() if k in usage_keys}

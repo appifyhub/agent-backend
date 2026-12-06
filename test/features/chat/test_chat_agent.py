@@ -43,7 +43,7 @@ class ChatAgentTest(TestCase):
     def setUp(self):
         self.tool = domain.configured_tool(definition = GPT_6_2_SOL)
         self.di = self.enterContext(di_for_tests())
-        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(self.tool, max_tokens = 500))
+        self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(self.tool))
         shortener = cast(FakeUrlShortener, self.di.url_shortener("https://example.com/settings"))
         shortener.short_url = "https://example.com/settings"
         self.api = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
