@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
+from dataclasses import replace
 from datetime import datetime, timedelta
+from enum import Enum, auto
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
 from db.model.chat_config import ChatConfigDB
+from di.execution_context import InteractionClient, InteractionContext, InteractionTarget, InteractionType
 from di.interception import DIInterceptor, dependency
 from features.chat.attachment.chat_attachment import ChatAttachment
 from features.chat.config.chat_config import ChatConfig
@@ -125,6 +129,13 @@ if TYPE_CHECKING:
     from util.http_client import HTTPClient
     from util.translations_cache import TranslationsCache
 
+DEFAULT_CONTEXT = InteractionContext(InteractionType.direct, InteractionClient.internal)
+
+
+class _Unset(Enum):
+
+    value = auto()
+
 
 class DI:
 
@@ -136,6 +147,8 @@ class DI:
     _invoker_chat_id: str | None
     _invoker: User | None
     _invoker_chat: ChatConfig | None
+    _context: InteractionContext
+    _target: InteractionTarget
     # SDKs
     _telegram_bot_api: "TelegramBotAPI | None"
     _whatsapp_bot_api: "WhatsAppBotAPI | None"
@@ -201,6 +214,9 @@ class DI:
         invoker_id: str | None = None,
         invoker_chat_id: str | None = None,
         interceptor: DIInterceptor | None = None,
+        context: InteractionContext = DEFAULT_CONTEXT,
+        target: InteractionTarget = InteractionTarget(),
+        target_user_id: str | UUID | None = None,
     ):
         self._interceptor = interceptor
         # Dynamic dependencies
@@ -209,6 +225,8 @@ class DI:
         self._invoker_chat_id = invoker_chat_id
         self._invoker = None
         self._invoker_chat = None
+        self._context = context
+        self._target = target
         # SDKs
         self._telegram_bot_api = None
         self._whatsapp_bot_api = None
@@ -268,6 +286,24 @@ class DI:
         self._exchange_rate_fetcher = None
         self._stock_quote_fetcher = None
 
+        # legacy-only callers keep lazy invoker resolution until they supply an interaction context
+        if context is not DEFAULT_CONTEXT:
+            if invoker_id is not None and context.initiator is None:
+                self._invoker = self.authorization_service.validate_user(invoker_id)
+                context = replace(context, initiator = self._invoker)
+            if invoker_chat_id is not None and context.origin is None:
+                self._invoker_chat = self.authorization_service.validate_chat(invoker_chat_id)
+                context = replace(context, origin = self._invoker_chat)
+        if target_user_id is not None:
+            self._target = replace(target, user = self.authorization_service.validate_user(target_user_id))
+
+        membership = None
+        if context.initiator is not None and context.origin is not None and context.origin.chat_id is not None:
+            membership = self.chat_membership_repo.get(context.initiator.id, context.origin.chat_id)
+        if membership != context.membership:
+            context = replace(context, membership = membership)
+        self._context = context
+
     # === Cloning ===
 
     def clone(
@@ -276,12 +312,147 @@ class DI:
         invoker_id: str | None = None,
         invoker_chat_id: str | None = None,
     ) -> "DI":
-        return DI(
+        child = DI(
             db or self._db,
             invoker_id or self._invoker_id,
             invoker_chat_id or self._invoker_chat_id,
             interceptor = self._interceptor,
         )
+        child._context = self._context
+        child._target = self._target
+        return child
+
+    # === Invocation and target ===
+
+    @property
+    def context(self) -> InteractionContext:
+        return self._context
+
+    @property
+    def target(self) -> InteractionTarget:
+        return self._target
+
+    def with_context(
+        self,
+        mode: InteractionType | _Unset = _Unset.value,
+        client: InteractionClient | _Unset = _Unset.value,
+        initiator: User | UUID | None | _Unset = _Unset.value,
+        origin: ChatConfig | UUID | None | _Unset = _Unset.value,
+        refresh_context: bool = False,
+        release_context: bool = False,
+    ) -> "DI":
+        context = self.context
+        return self.__derive_scope(
+            context = replace(
+                context,
+                mode = context.mode if mode is _Unset.value else mode,
+                client = context.client if client is _Unset.value else client,
+            ),
+            initiator = context.initiator if initiator is _Unset.value else initiator,
+            origin = context.origin if origin is _Unset.value else origin,
+            user = _Unset.value,
+            chat = _Unset.value,
+            refresh = refresh_context,
+            release = release_context,
+        )
+
+    def with_target(
+        self,
+        user: User | UUID | None | _Unset = _Unset.value,
+        chat: ChatConfig | UUID | None | _Unset = _Unset.value,
+        refresh_context: bool = False,
+        release_context: bool = False,
+    ) -> "DI":
+        return self.__derive_scope(
+            context = self.context,
+            initiator = self.context.initiator,
+            origin = self.context.origin,
+            user = user,
+            chat = chat,
+            refresh = refresh_context,
+            release = release_context,
+        )
+
+    def clear_context(self) -> "DI":
+        return self.with_context(initiator = None, origin = None)
+
+    def clear_target(self) -> "DI":
+        return self.with_target(user = None, chat = None)
+
+    def refresh_context(self) -> "DI":
+        return self.with_target(refresh_context = True)
+
+    def release_context(self) -> None:
+        if self._db is not None and self._db.in_transaction():
+            self._db.rollback()
+
+    def __derive_scope(
+        self,
+        context: InteractionContext,
+        initiator: User | UUID | None,
+        origin: ChatConfig | UUID | None,
+        user: User | UUID | None | _Unset,
+        chat: ChatConfig | UUID | None | _Unset,
+        refresh: bool,
+        release: bool,
+    ) -> "DI":
+        target_user = self.target.user
+        target_chat = self.target.chat
+        user = target_user if user is _Unset.value else user
+        chat = target_chat if chat is _Unset.value else chat
+
+        # reuse snapshots unless refreshing; resolve each resulting ID only once
+
+        def resolve_user(value: User | UUID | None, resolved: User | None = None) -> User | None:
+            if refresh and isinstance(value, User):
+                value = value.id
+            if not isinstance(value, UUID):
+                return value
+            for snapshot in (resolved,) if refresh else (resolved, context.initiator, target_user):
+                if snapshot is not None and snapshot.id == value:
+                    return snapshot
+            return self.authorization_service.validate_user(value)
+
+        def resolve_chat(value: ChatConfig | UUID | None, resolved: ChatConfig | None = None) -> ChatConfig | None:
+            if refresh and isinstance(value, ChatConfig) and value.chat_id is not None:
+                value = value.chat_id
+            if not isinstance(value, UUID):
+                return value
+            for snapshot in (resolved,) if refresh else (resolved, context.origin, target_chat):
+                if snapshot is not None and snapshot.chat_id == value:
+                    return snapshot
+            return self.authorization_service.validate_chat(value)
+
+        initiator = resolve_user(initiator, user if not refresh and isinstance(user, User) else None)
+        origin = resolve_chat(origin, chat if not refresh and isinstance(chat, ChatConfig) else None)
+        user = resolve_user(user, initiator)
+        chat = resolve_chat(chat, origin)
+
+        # keep the membership result only while the initiator and origin stay the same
+        membership = None
+        if initiator is not None and origin is not None and origin.chat_id is not None:
+            if (
+                not refresh
+                and context.initiator is not None
+                and context.origin is not None
+                and initiator.id == context.initiator.id
+                and origin.chat_id == context.origin.chat_id
+            ):
+                membership = context.membership
+            else:
+                membership = self.chat_membership_repo.get(initiator.id, origin.chat_id)
+        if initiator is not context.initiator or origin is not context.origin or membership is not context.membership:
+            context = replace(context, initiator = initiator, origin = origin, membership = membership)
+
+        # release only after lookups finish, then bind the snapshots to the child
+        if release:
+            self.release_context()
+
+        child = self.clone()
+        child._context = context
+        if user is not target_user or chat is not target_chat:
+            child._target = InteractionTarget(user = user, chat = chat)
+        return child
 
     # === Dynamic dependencies ===
 

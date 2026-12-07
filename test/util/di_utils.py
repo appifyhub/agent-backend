@@ -11,6 +11,7 @@ from socket import AF_INET, AF_INET6, IPPROTO_TCP, SOCK_STREAM, socket
 from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
+from uuid import UUID
 
 from fakes.fake_chat_model import FakeChatModel
 from fakes.fake_google_ai_client import FakeGoogleAIClient
@@ -33,7 +34,8 @@ from sqlalchemy.orm import Session
 from xai_sdk import Client as XAISDKClient
 
 from db.model.base import BaseModel
-from di.di import DI
+from di.di import DEFAULT_CONTEXT, DI
+from di.execution_context import InteractionContext, InteractionTarget
 from di.interception import DependencyRequest, DIInterceptor
 from features.chat.attachment.storage.attachment_storage import AttachmentStorage
 from features.chat.attachment.storage.local_attachment_storage import LOCAL_ATTACHMENT_STORAGE_ROOT, LocalAttachmentStorage
@@ -242,6 +244,9 @@ def di_for_tests(
             invoker_id: str | None = None,
             invoker_chat_id: str | None = None,
             interceptor: DIInterceptor | None = None,
+            context: InteractionContext = DEFAULT_CONTEXT,
+            target: InteractionTarget = InteractionTarget(),
+            target_user_id: str | UUID | None = None,
         ) -> None:
             original_init(
                 di,
@@ -249,6 +254,9 @@ def di_for_tests(
                 invoker_id = invoker_id,
                 invoker_chat_id = invoker_chat_id,
                 interceptor = interceptor if interceptor is not None else context_local_interceptor.get(),
+                context = context,
+                target = target,
+                target_user_id = target_user_id,
             )
 
         resources.enter_context(patch.object(DI, "__init__", new = initialize_di))
