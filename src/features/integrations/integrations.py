@@ -24,6 +24,8 @@ from features.integrations.integration_config import (
 )
 from features.users.user import User
 from features.users.user_repo import UserRepository
+from util.error_codes import CHAT_CONFIG_NOT_FOUND
+from util.errors import NotFoundError
 from util.functions import normalize_phone_number, normalize_username
 
 WHATSAPP_MESSAGING_WINDOW_HOURS = 24
@@ -284,6 +286,13 @@ def find_private_chat(user: User, chat_type: ChatConfigDB.ChatType, di: DI) -> C
     if not chat:
         return None
     return chat if chat.is_private else None
+
+
+def require_platform_chat(platform_chat_id: str, chat_type: ChatConfigDB.ChatType, di: DI) -> ChatConfig:
+    chat = di.chat_config_repo.get_by_external_identifiers(platform_chat_id, chat_type)
+    if chat is None:
+        raise NotFoundError(f"Chat config not found for chat: {platform_chat_id}", CHAT_CONFIG_NOT_FOUND)
+    return chat
 
 
 def _get_last_user_message_time(chat: ChatConfig, user: User, di: DI) -> datetime | None:

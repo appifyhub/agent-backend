@@ -65,10 +65,10 @@ class AssetAlertService:
         if not self.__target_chat_config:
             raise AuthorizationError("Target chat is not set", NO_PRIVATE_CHAT)
         agent_user = resolve_agent_user(ChatConfigDB.ChatType.background)
-        if self.__di.invoker.id == agent_user.id:
+        if self.__di.context.initiator.id == agent_user.id:
             raise AuthorizationError("Bot cannot set price alerts", BOT_CANNOT_SET_ALERTS)
 
-        self.__di.authorization_service.validate_chat_admin(self.__di.invoker, self.__target_chat_config)
+        self.__di.authorization_service.validate_chat_admin(self.__di.context.initiator, self.__target_chat_config)
         current_price = self.__di.asset_price_service.execute(
             asset = asset,
             currency = currency,
@@ -78,7 +78,7 @@ class AssetAlertService:
         price_alert = self.__di.price_alert_repo.save(
             PriceAlert(
                 chat_id = self.__target_chat_config.chat_id,
-                owner_id = self.__di.invoker.id,
+                owner_id = self.__di.context.initiator.id,
                 asset_type = current_price.asset_type,
                 asset_id = current_price.asset,
                 currency = current_price.currency,
@@ -99,7 +99,7 @@ class AssetAlertService:
         if not self.__target_chat_config:
             raise AuthorizationError("Target chat is not set", NO_PRIVATE_CHAT)
 
-        self.__di.authorization_service.validate_chat_admin(self.__di.invoker, self.__target_chat_config)
+        self.__di.authorization_service.validate_chat_admin(self.__di.context.initiator, self.__target_chat_config)
         normalized_asset = asset.strip().upper()
         normalized_currency = currency.strip().upper()
         resolved_type = self.__di.asset_price_service.resolve_asset_type(normalized_asset, asset_type)
@@ -155,7 +155,7 @@ class AssetAlertService:
             try:
                 current_price = current_prices.get(lookup_key)
                 if current_price is None:
-                    scoped_di = self.__di.clone(invoker_id = alert.owner_id.hex, invoker_chat_id = alert.chat_id.hex)
+                    scoped_di = self.__di.with_context(initiator = alert.owner_id, origin = alert.chat_id)
                     asset_price: AssetPrice = scoped_di.asset_price_service.execute_normalized(
                         asset_id = alert.asset_id,
                         currency = alert.currency,

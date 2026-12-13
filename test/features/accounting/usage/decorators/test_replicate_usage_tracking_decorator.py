@@ -11,7 +11,7 @@ from di.di import DI
 from features.accounting.usage.decorators.replicate_usage_tracking_decorator import ReplicateUsageTrackingDecorator
 from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.external_tool import ToolType
-from features.external_tools.external_tool_library import IMAGE_FLUX_3, VIDEO_GEN_P_VIDEO
+from features.external_tools.external_tool_library import IMAGE_FLUX_3, IMAGE_GOOGLE_NANO_BANANA_3, VIDEO_GEN_P_VIDEO
 from features.users.user import User
 from util.config import config
 from util.error_codes import INSUFFICIENT_CREDITS, UNEXPECTED_ERROR, VIDEO_GENERATION_FAILED
@@ -29,7 +29,7 @@ class ReplicateUsageTrackingDecoratorTest(TestCase):
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
         self.user = self.di.user_repo.save(stubs.domain.user())
-        self.di.inject_invoker(self.user)
+        self.di = self.di.with_context(initiator = self.user)
         self.tool = stubs.domain.configured_tool(
             definition = stubs.domain.external_tool(id = IMAGE_FLUX_3.id),
             purpose = ToolType.images_gen,
@@ -75,6 +75,28 @@ class ReplicateUsageTrackingDecoratorTest(TestCase):
         self.assertEqual(self.client.predictions.requests, [])
         self.assertEqual(self.di.usage_record_repo.get_by_user(self.user.id), [])
         self.assertEqual(self.di.user_repo.get(self.user.id), user)
+
+    def test_nano_banana_3_preflights_and_charges_by_output_resolution_only(self):
+        tool = replace(self.tool, definition = IMAGE_GOOGLE_NANO_BANANA_3)
+        rates = tool.definition.cost_estimate
+        for size, price in (("1K", rates.output_image_1k), ("2K", rates.output_image_2k), ("4K", rates.output_image_4k)):
+            with self.subTest(size = size):
+                self.assertIsNotNone(price)
+                client = self.di.replicate_client(tool, input_image_sizes = ["2K"], output_image_sizes = [size])
+                total = price + config.usage_maintenance_fee_credits
+                self.di.user_repo.save(replace(self.user, credit_balance = total - 0.01))
+                with self.assertRaises(ValidationError) as raised:
+                    client.predictions.create(input = {"resolution": size})
+                self.assertEqual(raised.exception.error_code, INSUFFICIENT_CREDITS)
+
+                self.di.user_repo.save(replace(self.user, credit_balance = total))
+                self.client.predictions.responses.append(stubs.external.replicate_prediction())
+                client.predictions.create(input = {"resolution": size}).wait()
+
+                record = self.di.usage_record_repo.get_by_user(self.user.id)[0]
+                self.assertEqual(record.output_image_sizes, [size])
+                self.assertAlmostEqual(record.model_cost_credits, price)
+                self.assertAlmostEqual(self.di.user_repo.get(self.user.id).credit_balance, 0)
 
     def test_video_create_preflights_size_and_duration(self):
         user = self.di.user_repo.save(replace(self.user, credit_balance = 2.5))

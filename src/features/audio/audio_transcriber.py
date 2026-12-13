@@ -93,7 +93,7 @@ class AudioTranscriber:
             raw_transcription = transcript_response.text
 
             # then (try to) fix the raw transcription using the copywriter
-            system_prompt = prompt_resolvers.copywriting_computer_hearing(self.__di.invoker_chat)
+            system_prompt = prompt_resolvers.copywriting_computer_hearing(self.__di.context.origin)
             copywriter_messages = [SystemMessage(system_prompt), HumanMessage(raw_transcription)]
             answer = self.__copywriter.invoke(copywriter_messages)
             transcription = parse_ai_message_content(answer)

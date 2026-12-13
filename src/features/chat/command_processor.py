@@ -2,7 +2,12 @@ from dataclasses import dataclass
 from typing import Literal
 
 from di.di import DI
-from features.integrations.integrations import resolve_agent_user, resolve_external_handle, resolve_private_chat_id
+from features.integrations.integrations import (
+    require_platform_chat,
+    resolve_agent_user,
+    resolve_external_handle,
+    resolve_private_chat_id,
+)
 from util import log
 from util.error_codes import UNEXPECTED_ERROR, UNKNOWN_COMMAND
 from util.errors import NotFoundError
@@ -55,10 +60,9 @@ class CommandProcessor:
                 full_command_with_tag = command_parts[0]  # discard command arguments
                 core_command: str
                 if "@" in full_command_with_tag:
-                    chat_type = self.__di.require_invoker_chat_type()
                     core_command, bot_tag = full_command_with_tag.split("@")
-                    agent_user = resolve_agent_user(chat_type)
-                    agent_handle = resolve_external_handle(agent_user, chat_type)
+                    agent_user = resolve_agent_user(self.__di.context.origin.chat_type)
+                    agent_handle = resolve_external_handle(agent_user, self.__di.context.origin.chat_type)
                     if bot_tag != agent_handle:
                         log.d(f"Unknown bot tagged: '{bot_tag}'")
                         return CommandProcessor.Result("ignored")
@@ -77,24 +81,25 @@ class CommandProcessor:
 
     def __handle_config_commands(self, command_name: str, command_args: list[str]) -> Literal["failed", "ignored", "success"]:
         log.t(f"Processing the config command '{command_name}' and args '{command_args}'")
-        platform_private_chat_id = resolve_private_chat_id(self.__di.invoker, self.__di.require_invoker_chat_type()) or "-1"
 
         if command_name in [COMMAND_START, COMMAND_SETTINGS]:
             # try to accept a sponsorship (works if this is the first message and user is pre-sponsored)
             if command_name == COMMAND_START:
-                if self.__di.sponsorship_service.accept_sponsorship(self.__di.invoker):
+                if self.__di.sponsorship_service.accept_sponsorship(self.__di.context.initiator):
                     log.d("Accepted a sponsorship by messaging the bot")
                     return "success"
             # no sponsorship accepted, so let's share the settings link
             settings_url = self.__di.settings_controller.create_settings_link().settings_link
-            self.__di.platform_bot_sdk().send_button_link(platform_private_chat_id, settings_url)
+            delivery_di = self.__with_private_delivery_target()
+            delivery_di.platform_bot_sdk().send_button_link(delivery_di.target.chat, settings_url)
             log.t("Shared the settings link with the user")
             return "success"
 
         if command_name == COMMAND_HELP:
             # share the help link
             help_url = self.__di.settings_controller.create_help_link()
-            self.__di.platform_bot_sdk().send_button_link(platform_private_chat_id, help_url)
+            delivery_di = self.__with_private_delivery_target()
+            delivery_di.platform_bot_sdk().send_button_link(delivery_di.target.chat, help_url)
             log.t("Shared the help link with the user")
             return "success"
 
@@ -103,23 +108,32 @@ class CommandProcessor:
             if not command_args:
                 # no connect key provided, send settings link
                 settings_url = self.__di.settings_controller.create_settings_link().settings_link
-                self.__di.platform_bot_sdk().send_button_link(platform_private_chat_id, settings_url)
+                delivery_di = self.__with_private_delivery_target()
+                delivery_di.platform_bot_sdk().send_button_link(delivery_di.target.chat, settings_url)
                 log.d("Shared the settings link with the user (no connect key provided)")
                 return "success"
 
             # try to connect profiles
             connect_key = command_args[0].strip().upper()
-            result, message = self.__di.profile_connect_service.connect_profiles(self.__di.invoker, connect_key)
-            if result == self.__di.profile_connect_service.Result.success:
-                self.__di.platform_bot_sdk().send_text_message(platform_private_chat_id, "✅")
+            result = self.__di.profile_connect_service.connect_profiles(self.__di.context.initiator, connect_key)
+            if result.status == self.__di.profile_connect_service.Status.success:
+                delivery_di = self.__with_private_delivery_target()
+                delivery_di.platform_bot_sdk().send_text_message(delivery_di.target.chat, "✅")
                 log.t("Profile connection successful")
                 return "success"
+
             # invalid key, send settings link
-            log.w(f"Failed to connect profiles: {message}")
+            log.w(f"Failed to connect profiles: {result.message}")
             settings_url = self.__di.settings_controller.create_settings_link().settings_link
-            self.__di.platform_bot_sdk().send_text_message(platform_private_chat_id, message)
-            self.__di.platform_bot_sdk().send_button_link(platform_private_chat_id, settings_url)
+            delivery_di = self.__with_private_delivery_target()
+            delivery_di.platform_bot_sdk().send_text_message(delivery_di.target.chat, result.message)
+            delivery_di.platform_bot_sdk().send_button_link(delivery_di.target.chat, settings_url)
             log.t("Shared the settings link with the user (invalid connect key)")
             return "success"
 
         raise NotFoundError(f"Unknown command '{command_name}'", UNKNOWN_COMMAND)
+
+    def __with_private_delivery_target(self) -> DI:
+        platform_private_chat_id = resolve_private_chat_id(self.__di.context.initiator, self.__di.context.origin.chat_type) or "-1"  # ruff: ignore[line-too-long]
+        target_chat = require_platform_chat(platform_private_chat_id, self.__di.context.origin.chat_type, self.__di)
+        return self.__di.with_target(chat = target_chat)

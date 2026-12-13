@@ -29,8 +29,10 @@ class UserSupportServiceTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(self.di.user_repo.save(stubs.domain.user()))
-        self.di.inject_invoker_chat(self.di.chat_config_repo.save(stubs.domain.chat_config()))
+        self.di = self.di.with_context(
+            initiator = self.di.user_repo.save(stubs.domain.user()),
+            origin = self.di.chat_config_repo.save(stubs.domain.chat_config()),
+        )
         self.tool = self.di.tool_choice_resolver.require_tool(ToolType.copywriting, default_tool_for(ToolType.copywriting))
         self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(self.tool))
         self.service = self.di.user_support_service(

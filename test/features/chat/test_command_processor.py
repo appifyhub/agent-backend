@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from typing import cast
 from uuid import uuid4
 
@@ -32,8 +33,9 @@ class CommandProcessorTest(unittest.TestCase):
         shortener = cast(FakeUrlShortener, self.di.url_shortener("https://example.com/settings"))
         shortener.short_url = "https://example.com/settings?token=abc123"
         self.api = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
-        self.di.inject_invoker(self.di.user_repo.save(stubs.domain.user(telegram_chat_id = "test_chat_id")))
-        self.di.inject_invoker_chat(self.di.chat_config_repo.save(stubs.domain.chat_config(external_id = "test_chat_id")))
+        user = self.di.user_repo.save(stubs.domain.user(telegram_chat_id = "test_chat_id"))
+        chat = self.di.chat_config_repo.save(stubs.domain.chat_config(external_id = "test_chat_id"))
+        self.di = self.di.with_context(initiator = user, origin = chat)
         self.processor = self.di.command_processor
 
     def test_empty_input(self):
@@ -92,7 +94,7 @@ class CommandProcessorTest(unittest.TestCase):
         )
 
     def test_start_command_with_sponsorship(self):
-        self.di.inject_invoker(self.di.user_repo.save(stubs.domain.user(
+        receiver = self.di.user_repo.save(stubs.domain.user(
             telegram_chat_id = "test_chat_id",
             open_ai_key = None,
             anthropic_key = None,
@@ -104,12 +106,12 @@ class CommandProcessorTest(unittest.TestCase):
             twelve_data_api_key = None,
             x_key = None,
             x_ai_key = None,
-        )))
+        ))
         sponsorship = self.di.sponsorship_repo.save(stubs.domain.sponsorship(
-            sponsor_id = uuid4(), receiver_id = self.di.invoker.id, accepted_at = None,
+            sponsor_id = uuid4(), receiver_id = receiver.id, accepted_at = None,
         ))
 
-        result = self.processor.execute(f"/{COMMAND_START}")
+        result = self.di.with_context(initiator = receiver).command_processor.execute(f"/{COMMAND_START}")
 
         self.assertEqual(result.status, "success")
         self.assertIsNotNone(self.di.sponsorship_repo.get(sponsorship.sponsor_id, sponsorship.receiver_id).accepted_at)
@@ -122,7 +124,7 @@ class CommandProcessorTest(unittest.TestCase):
         )
 
     def test_settings_command(self):
-        self.di.inject_invoker(self.di.user_repo.save(stubs.domain.user(
+        receiver = self.di.user_repo.save(stubs.domain.user(
             telegram_chat_id = "test_chat_id",
             open_ai_key = None,
             anthropic_key = None,
@@ -134,11 +136,13 @@ class CommandProcessorTest(unittest.TestCase):
             twelve_data_api_key = None,
             x_key = None,
             x_ai_key = None,
-        )))
-        sponsorship = self.di.sponsorship_repo.save(stubs.domain.sponsorship(
-            sponsor_id = uuid4(), receiver_id = self.di.invoker.id, accepted_at = None,
         ))
-        result = self.processor.execute(f"/{COMMAND_SETTINGS}")
+        sponsorship = self.di.sponsorship_repo.save(stubs.domain.sponsorship(
+            sponsor_id = uuid4(), receiver_id = receiver.id, accepted_at = None,
+        ))
+
+        result = self.di.with_context(initiator = receiver).command_processor.execute(f"/{COMMAND_SETTINGS}")
+
         self.assertEqual(result.status, "success")
         self.assertEqual(
             [
@@ -150,7 +154,7 @@ class CommandProcessorTest(unittest.TestCase):
         self.assertIsNone(self.di.sponsorship_repo.get(sponsorship.sponsor_id, sponsorship.receiver_id).accepted_at)
 
     def test_start_command_with_bot_tag(self):
-        bot_tag = resolve_agent_user(self.di.invoker_chat_type).telegram_username
+        bot_tag = resolve_agent_user(self.di.context.origin.chat_type).telegram_username
         result = self.processor.execute(f"/{COMMAND_START}@{bot_tag}")
         self.assertEqual(result.status, "success")
         self.assertEqual(
@@ -162,7 +166,7 @@ class CommandProcessorTest(unittest.TestCase):
         )
 
     def test_settings_command_with_bot_tag(self):
-        bot_tag = resolve_agent_user(self.di.invoker_chat_type).telegram_username
+        bot_tag = resolve_agent_user(self.di.context.origin.chat_type).telegram_username
         result = self.processor.execute(f"/{COMMAND_SETTINGS}@{bot_tag}")
         self.assertEqual(result.status, "success")
         self.assertEqual(
@@ -218,9 +222,9 @@ class CommandProcessorTest(unittest.TestCase):
         )
 
     def test_exception_in_settings_controller(self):
-        self.di.invoker.telegram_user_id = None
+        initiator = replace(self.di.context.initiator, telegram_user_id = None)
 
-        result = self.processor.execute(f"/{COMMAND_START}")
+        result = self.di.with_context(initiator = initiator).command_processor.execute(f"/{COMMAND_START}")
 
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.error_message, "Failed to process command.")
@@ -234,7 +238,7 @@ class CommandProcessorTest(unittest.TestCase):
         )
 
     def test_exception_in_telegram_sdk(self):
-        self.api.delivery_errors[self.di.invoker.telegram_chat_id] = ExternalServiceError("Telegram error", UNEXPECTED_ERROR)
+        self.api.delivery_errors[self.di.context.initiator.telegram_chat_id] = ExternalServiceError("Telegram error", UNEXPECTED_ERROR)
 
         result = self.processor.execute(f"/{COMMAND_START}")
 
@@ -261,7 +265,7 @@ class CommandProcessorTest(unittest.TestCase):
         )
 
     def test_help_command_with_bot_tag(self):
-        bot_tag = resolve_agent_user(self.di.invoker_chat_type).telegram_username
+        bot_tag = resolve_agent_user(self.di.context.origin.chat_type).telegram_username
         result = self.processor.execute(f"/{COMMAND_HELP}@{bot_tag}")
         self.assertEqual(result.status, "success")
         self.assertEqual(
@@ -284,9 +288,9 @@ class CommandProcessorTest(unittest.TestCase):
         )
 
     def test_exception_in_help_link_creation(self):
-        self.di.invoker.telegram_user_id = None
+        initiator = replace(self.di.context.initiator, telegram_user_id = None)
 
-        result = self.processor.execute(f"/{COMMAND_HELP}")
+        result = self.di.with_context(initiator = initiator).command_processor.execute(f"/{COMMAND_HELP}")
 
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.error_message, "Failed to process command.")

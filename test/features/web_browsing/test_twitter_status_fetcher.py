@@ -42,8 +42,7 @@ class TwitterStatusFetcherTest(TestCase):
         self.tweet_id = "123456789"
         self.api_url = f"https://api.x.com/2/tweets/{self.tweet_id}"
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(domain.user())
-        self.di.inject_invoker_chat(domain.chat_config())
+        self.di = self.di.with_context(initiator = domain.user(), origin = domain.chat_config())
         self.x_api_tool = domain.configured_tool(definition = X_READ_POST, purpose = ToolType.api_twitter)
         vision_tool = domain.configured_tool(definition = GPT_6_1_TERRA, purpose = ToolType.vision)
         self.http = cast(FakeHTTPClient, self.di.http_client())

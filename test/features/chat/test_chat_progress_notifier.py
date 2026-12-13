@@ -27,7 +27,7 @@ class ChatProgressNotifierTest(TestCase):
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
         self.api = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
-        self.di.inject_invoker_chat(domain.chat_config(external_id = "chat"))
+        self.di = self.di.with_target(chat = domain.chat_config(external_id = "chat"))
         self.signal = Event()
         self.now = 0.0
         self.cycles = 0
@@ -73,8 +73,8 @@ class ChatProgressNotifierTest(TestCase):
         self.assertIsNone(self.api.reactions[("chat", "message")])
 
     def test_no_reactions_when_intervals_not_set(self):
-        self.di.inject_invoker_chat(domain.chat_config(external_id = "chat", chat_type = ChatConfigDB.ChatType.background))
-        notifier = self.di.chat_progress_notifier("message")
+        chat = domain.chat_config(external_id = "chat", chat_type = ChatConfigDB.ChatType.background)
+        notifier = self.di.with_target(chat = chat).chat_progress_notifier("message")
         self.addCleanup(notifier.stop)
         self.cycle_limit = 3
 
@@ -85,8 +85,8 @@ class ChatProgressNotifierTest(TestCase):
         self.assertEqual(self.api.reactions, {})
 
     def test_whatsapp_fires_immediately(self):
-        self.di.inject_invoker_chat(domain.chat_config(external_id = "chat", chat_type = ChatConfigDB.ChatType.whatsapp))
-        notifier = self.di.chat_progress_notifier("message")
+        chat = domain.chat_config(external_id = "chat", chat_type = ChatConfigDB.ChatType.whatsapp)
+        notifier = self.di.with_target(chat = chat).chat_progress_notifier("message")
         self.addCleanup(notifier.stop)
 
         notifier.start()

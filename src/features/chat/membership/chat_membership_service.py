@@ -57,13 +57,13 @@ class ChatMembershipService:
 
     def ensure_for_inbound(self, user: User, chat: ChatConfig) -> ChatMembership:
         existing = self.__di.chat_membership_repo.get(user.id, chat.chat_id)
-        self.__di.rollback_db_session()
+        self.__di.release_context()
         if existing is not None:
             return existing
         try:
             return self.sync(user, chat)
         finally:
-            self.__di.rollback_db_session()
+            self.__di.release_context()
 
     def get(self, user_id: UUID, chat_id: UUID) -> ChatMembership | None:
         return self.__di.chat_membership_repo.get(user_id, chat_id)

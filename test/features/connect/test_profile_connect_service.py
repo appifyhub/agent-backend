@@ -48,10 +48,10 @@ class ProfileConnectServiceTest(TestCase):
         self.assertTrue(key.replace("-", "").isalnum())
 
     def test_connect_profiles_same_user(self):
-        result, message = self.service.connect_profiles(self.requester, self.requester.connect_key)
+        result = self.service.connect_profiles(self.requester, self.requester.connect_key)
 
-        self.assertEqual(result, ProfileConnectService.Result.failure)
-        self.assertIn("Cannot connect a profile to itself", message)
+        self.assertEqual(result.status, ProfileConnectService.Status.failure)
+        self.assertIn("Cannot connect a profile to itself", result.message)
         self.assertEqual(self.di.user_repo.get(self.requester.id), self.requester)
 
     def test_connect_profiles_both_telegram_only(self):
@@ -64,10 +64,10 @@ class ProfileConnectServiceTest(TestCase):
             whatsapp_phone_number = None,
         ))
 
-        result, message = self.service.connect_profiles(self.requester, target.connect_key)
+        result = self.service.connect_profiles(self.requester, target.connect_key)
 
-        self.assertEqual(result, ProfileConnectService.Result.failure)
-        self.assertIn("Telegram only", message)
+        self.assertEqual(result.status, ProfileConnectService.Status.failure)
+        self.assertIn("Telegram only", result.message)
         self.assertEqual(self.di.user_repo.get(self.requester.id), self.requester)
         self.assertEqual(self.di.user_repo.get(target.id), target)
 
@@ -81,20 +81,21 @@ class ProfileConnectServiceTest(TestCase):
             whatsapp_phone_number = SecretStr("+15559876543"),
         ))
 
-        result, message = self.service.connect_profiles(requester, self.target.connect_key)
+        result = self.service.connect_profiles(requester, self.target.connect_key)
 
-        self.assertEqual(result, ProfileConnectService.Result.failure)
-        self.assertIn("WhatsApp only", message)
+        self.assertEqual(result.status, ProfileConnectService.Status.failure)
+        self.assertIn("WhatsApp only", result.message)
         self.assertEqual(self.di.user_repo.get(requester.id), requester)
         self.assertEqual(self.di.user_repo.get(self.target.id), self.target)
 
     def test_connect_profiles_preserves_older_target(self):
-        result, _ = self.service.connect_profiles(self.target, self.requester.connect_key)
+        result = self.service.connect_profiles(self.target, self.requester.connect_key)
 
-        self.assertEqual(result, ProfileConnectService.Result.success)
+        self.assertEqual(result.status, ProfileConnectService.Status.success)
         survivor = self.di.user_repo.get(self.requester.id)
         self.assertIsNotNone(survivor)
         assert survivor is not None
+        self.assertEqual(result.merged_user, survivor)
         self.assertEqual(survivor.created_at, self.requester.created_at)
         self.assertEqual(survivor.telegram_user_id, self.requester.telegram_user_id)
         self.assertEqual(survivor.whatsapp_user_id, self.target.whatsapp_user_id)
@@ -128,9 +129,9 @@ class ProfileConnectServiceTest(TestCase):
             group = UserDB.Group.developer,
         ))
 
-        result, _ = self.service.connect_profiles(survivor, casualty.connect_key)
+        result = self.service.connect_profiles(survivor, casualty.connect_key)
 
-        self.assertEqual(result, ProfileConnectService.Result.success)
+        self.assertEqual(result.status, ProfileConnectService.Status.success)
         merged = self.di.user_repo.get(survivor.id)
         self.assertIsNotNone(merged)
         assert merged is not None
@@ -156,9 +157,9 @@ class ProfileConnectServiceTest(TestCase):
         requester = self.di.user_repo.save(replace(self.requester, is_invited_to_start = False))
         target = self.di.user_repo.save(replace(self.target, is_on_waitlist = True, are_policies_accepted = False))
 
-        result, _ = self.service.connect_profiles(requester, target.connect_key)
+        result = self.service.connect_profiles(requester, target.connect_key)
 
-        self.assertEqual(result, ProfileConnectService.Result.success)
+        self.assertEqual(result.status, ProfileConnectService.Status.success)
         merged = self.di.user_repo.get(requester.id)
         self.assertIsNotNone(merged)
         assert merged is not None
@@ -218,9 +219,9 @@ class ProfileConnectServiceTest(TestCase):
             receiver_id = self.requester.id,
         ))
 
-        result, _ = self.service.connect_profiles(self.requester, self.target.connect_key)
+        result = self.service.connect_profiles(self.requester, self.target.connect_key)
 
-        self.assertEqual(result, ProfileConnectService.Result.success)
+        self.assertEqual(result.status, ProfileConnectService.Status.success)
         self.assertEqual(
             self.di.chat_membership_repo.get(self.requester.id, chat.chat_id),
             replace(membership, user_id = self.requester.id),
@@ -251,24 +252,26 @@ class ProfileConnectServiceTest(TestCase):
         ])
 
     def test_connect_profiles_invalid_key(self):
-        result, message = self.service.connect_profiles(self.requester, "INVALID-KEY-HERE")
+        result = self.service.connect_profiles(self.requester, "INVALID-KEY-HERE")
 
-        self.assertEqual(result, ProfileConnectService.Result.failure)
-        self.assertIn("Invalid connect key", message)
+        self.assertEqual(result.status, ProfileConnectService.Status.failure)
+        self.assertIsNone(result.merged_user)
+        self.assertIn("Invalid connect key", result.message)
         self.assertEqual(self.di.user_repo.get(self.requester.id), self.requester)
         self.assertEqual(self.di.user_repo.get(self.target.id), self.target)
 
     def test_connect_profiles_success(self):
-        result, message = self.service.connect_profiles(self.requester, self.target.connect_key)
+        result = self.service.connect_profiles(self.requester, self.target.connect_key)
 
-        self.assertEqual(result, ProfileConnectService.Result.success)
+        self.assertEqual(result.status, ProfileConnectService.Status.success)
         self.assertEqual(
-            message,
+            result.message,
             "Profiles connected successfully! Data was merged and you have a new connect key on the new joint profile.",
         )
         survivor = self.di.user_repo.get(self.requester.id)
         self.assertIsNotNone(survivor)
         assert survivor is not None
+        self.assertEqual(result.merged_user, survivor)
         self.assertEqual(survivor.telegram_user_id, self.requester.telegram_user_id)
         self.assertEqual(survivor.whatsapp_user_id, self.target.whatsapp_user_id)
         self.assertIsNone(self.di.user_repo.get(self.target.id))

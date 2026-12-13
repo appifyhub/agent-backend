@@ -46,18 +46,19 @@ class CliAccessService:
 
     def connect(self, ttl_as_text: str | None, device_id: str, hostname: str, os: str) -> Connection:
         # resolve the basic connection parameters first
+        initiator = self.__di.context.initiator
         now = datetime.now(timezone.utc).replace(microsecond = 0)
         expires_at = self.__resolve_expiry(ttl_as_text, now)
         self.__validate_device(device_id, hostname, os)
 
         def rotate_key(locked: User) -> User:
-            if locked.connect_key != self.__di.invoker.connect_key:
+            if locked.connect_key != initiator.connect_key:
                 raise NotFoundError("Connect key not found", CONNECT_KEY_NOT_FOUND)
             return replace(locked, connect_key = generate_connect_key())
 
         # rotate the key and create the token (rolling back if either fails)
         try:
-            owner = self.__di.user_repo.update_locked(self.__di.invoker.id, rotate_key, commit = False)
+            owner = self.__di.user_repo.update_locked(initiator.id, rotate_key, commit = False)
             token = create_cli_jwt_token(
                 user_id = owner.id.hex,
                 generation = owner.cli_token_generation,
@@ -79,10 +80,10 @@ class CliAccessService:
 
     def revoke_all(self) -> None:
         self.__di.user_repo.update_locked(
-            user_id = self.__di.invoker.id,
+            user_id = self.__di.context.initiator.id,
             update_fn = lambda locked: replace(locked, cli_token_generation = locked.cli_token_generation + 1),
         )
-        log.i(f"Revoked all CLI access for user '{self.__di.invoker.id.hex}'")
+        log.i(f"Revoked all CLI access for user '{self.__di.context.initiator.id.hex}'")
 
     # noinspection PyMethodMayBeStatic
     def __resolve_expiry(self, ttl_as_text: str | None, now: datetime) -> datetime:
@@ -137,15 +138,14 @@ class CliAccessService:
             raise ValidationError("Operating system must be 1 to 32 letters, digits, '.', '_', '/' or '-'", INVALID_CLI_DEVICE)
 
     def __send_new_device_alert(self, hostname: str, os: str, expires_at: datetime) -> None:
-        owner = self.__di.invoker
         try:
             # validate announcement destination
-            chat = resolve_best_notification_chat(owner, self.__di)
+            chat = resolve_best_notification_chat(self.__di.context.initiator, self.__di)
             if chat is None:
-                log.i(f"No chat can receive the new CLI alert for user '{owner.id.hex}'")
+                log.i(f"No chat can receive the new CLI alert for user '{self.__di.context.initiator.id.hex}'")
                 return
-            self.__di.spending_service.validate_message_delivery_pre_flight(chat, owner.id)
-            self.__di.rollback_db_session()
+            self.__di.spending_service.validate_message_delivery_pre_flight(chat, self.__di.context.initiator.id)
+            self.__di.release_context()
 
             # prepare the announcement
             expiry = expires_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
@@ -157,14 +157,14 @@ class CliAccessService:
             chat, announcement = self.__di.sys_announcements_service(raw_message, chat, configured_tool).execute()
             if not announcement.content:
                 raise ExternalServiceError("LLM announcement not received", ANNOUNCEMENT_NOT_RECEIVED)
-            self.__di.rollback_db_session()
+            self.__di.release_context()
 
             # finally launch the message announcement
-            chat_di = self.__di.clone(invoker_chat_id = chat.chat_id.hex)
-            chat_di.platform_bot_sdk().send_text_message(str(chat.external_id), str(announcement.content))
-            log.i(f"New CLI alert sent to user '{owner.id.hex}' on {chat.chat_type.value}")
+            chat_di = self.__di.with_target(chat = chat)
+            chat_di.platform_bot_sdk().send_text_message(chat_di.target.chat, str(announcement.content))
+            log.i(f"New CLI alert sent to user '{self.__di.context.initiator.id.hex}' on {chat.chat_type.value}")
         except Exception as e:
             if isinstance(e, ValidationError) and e.error_code == INSUFFICIENT_CREDITS:
-                log.w(f"Skipping new CLI alert for user '{owner.id.hex}' due to insufficient delivery credits")
+                log.w(f"Skipping new CLI alert for user '{self.__di.context.initiator.id.hex}': insufficient delivery credits")
             else:
-                log.e(f"Failed to send new CLI alert to user '{owner.id.hex}'", e)
+                log.e(f"Failed to send new CLI alert to user '{self.__di.context.initiator.id.hex}'", e)

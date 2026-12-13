@@ -13,6 +13,8 @@ from features.integrations import prompt_resolvers
 from features.integrations.integrations import resolve_external_handle, resolve_user_link
 from util import log
 from util.config import config
+from util.error_codes import MISSING_CHAT_CONTEXT
+from util.errors import ConfigurationError
 from util.functions import parse_ai_message_content
 
 GITHUB_BASE_URL = "https://api.github.com"
@@ -46,13 +48,15 @@ class UserSupportService:
         configured_tool: ConfiguredTool,
         di: DI,
     ):
+        self.__di = di
         self.__user_input = user_input
         self.__github_author = github_author if github_author and self.__GITHUB_USERNAME_RE.match(github_author) else None
         self.__include_platform_handle = include_platform_handle
         self.__include_full_name = include_full_name
         self.__request_type = self.__resolve_request_type(request_type_str)
         self.__copywriter = di.chat_langchain_model(configured_tool)
-        self.__di = di
+        if self.__di.context.origin is None:
+            raise ConfigurationError("An origin chat is required for a support request", MISSING_CHAT_CONTEXT)
 
     def __resolve_request_type(self, request_type_str: str | None) -> RequestType:
         request_type_str = request_type_str.lower() if request_type_str else None
@@ -74,26 +78,25 @@ class UserSupportService:
         log.t("Generating issue description...")
         # prepare the system prompt
         template_contents = self.__load_template()
-        chat_type = self.__di.require_invoker_chat_type()
         system_prompt = prompt_resolvers.copywriting_support_request_description(
-            chat_type, self.__request_type.name, template_contents,
+            self.__di.context.origin.chat_type, self.__request_type.name, template_contents,
         )
 
         # prepare the report information
-        platform_handle = resolve_external_handle(self.__di.invoker, chat_type)
+        platform_handle = resolve_external_handle(self.__di.context.initiator, self.__di.context.origin.chat_type)
         user_info_parts = []
         if self.__include_platform_handle and platform_handle:
-            user_link = resolve_user_link(self.__di.invoker, chat_type)
+            user_link = resolve_user_link(self.__di.context.initiator, self.__di.context.origin.chat_type)
             if user_link:
-                user_info_parts.append(f"Platform user: {chat_type.value}/{user_link}")
+                user_info_parts.append(f"Platform user: {self.__di.context.origin.chat_type.value}/{user_link}")
             else:
                 user_info_parts.append(f"Platform handle: {platform_handle}")
         if self.__github_author:
             user_info_parts.append(f"GitHub author: @{self.__github_author}")
-        if self.__include_full_name and self.__di.invoker.full_name:
-            user_info_parts.append(f"Full name: {self.__di.invoker.full_name}")
+        if self.__include_full_name and self.__di.context.initiator.full_name:
+            user_info_parts.append(f"Full name: {self.__di.context.initiator.full_name}")
         if not user_info_parts:
-            user_info_parts.append(f"User ID: `{self.__di.invoker.id.hex}`")
+            user_info_parts.append(f"User ID: `{self.__di.context.initiator.id.hex}`")
         user_info = "\n".join(user_info_parts)
         message = f"Reporter:\n{user_info}\n\nRaw reporter input:\n```\n{self.__user_input}\n```\n"
 
@@ -103,7 +106,7 @@ class UserSupportService:
 
     def __generate_issue_title(self, description: str) -> str:
         log.t("Generating issue title")
-        system_prompt = prompt_resolvers.copywriting_support_request_title(self.__di.require_invoker_chat_type())
+        system_prompt = prompt_resolvers.copywriting_support_request_title(self.__di.context.origin.chat_type)
         message = f"Issue description:\n```\n{description}\n```\n\nIssue type: '{self.__request_type.name}'"
         response = self.__copywriter.invoke([SystemMessage(system_prompt), HumanMessage(message)])
         return parse_ai_message_content(response)

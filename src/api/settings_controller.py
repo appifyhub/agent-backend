@@ -43,7 +43,6 @@ from util.error_codes import (
 from util.errors import AuthorizationError, ConfigurationError, InternalError, ServiceError, ValidationError
 
 SettingsType: TypeAlias = Annotated[str, Literal["user", "chat", "intelligence"]]
-InvokerType: TypeAlias = Annotated[str, Literal["creator", "administrator"]]
 DEF_SETTINGS_TYPE: SettingsType = "intelligence"
 SETTINGS_TOKEN_VAR: str = "token"
 
@@ -67,33 +66,36 @@ class SettingsController:
         raw_settings_type: str | None = None,
         chat_type: ChatConfigDB.ChatType | None = None,
     ) -> SettingsLinkResponse:
-        chat_type = chat_type or self.__di.invoker_chat_type
+        # validate that we have the JWT components we need
+        if chat_type is None and self.__di.context.origin is not None:
+            chat_type = self.__di.context.origin.chat_type
         if not chat_type:
-            raise ConfigurationError("Chat type not provided and invoker_chat is not available", MISSING_CHAT_CONTEXT)
-        external_id = resolve_external_id(self.__di.invoker, chat_type)
+            raise ConfigurationError("Chat type not provided and no origin chat is available", MISSING_CHAT_CONTEXT)
+        external_id = resolve_external_id(self.__di.context.initiator, chat_type)
         if not external_id:
             raise AuthorizationError("User never sent a private message, cannot create a settings link", NO_PRIVATE_CHAT)
 
+        # prepare the variable URL path components
         settings_type: SettingsType
         lang_iso_code: str
         resource_id: str
-        if self.__di.invoker_chat:
+        if self.__di.context.origin is not None:
             # chat context has additional chat-specific properties we can use
             settings_type = self.__validate_settings_type(raw_settings_type) if raw_settings_type else DEF_SETTINGS_TYPE
-            chat_config = self.__di.invoker_chat
             if settings_type == "chat":
                 # any member can access their per-chat settings where admin rights are not required
-                self.__di.chat_membership_service.sync(self.__di.invoker, chat_config)
-            resource_id = self.__di.invoker.id.hex if settings_type in ("user", "intelligence") else chat_config.chat_id.hex
-            lang_iso_code = chat_config.language_iso_code or "en"
+                self.__di.chat_membership_service.sync(self.__di.context.initiator, self.__di.context.origin)
+            resource_id = self.__di.context.initiator.id.hex if settings_type in ("user", "intelligence") else self.__di.context.origin.chat_id.hex  # ruff: ignore[line-too-long]
+            lang_iso_code = self.__di.context.origin.language_iso_code or config.main_language_iso_code
         else:
             # API context only supports user settings, we default to the basics
             settings_type = DEF_SETTINGS_TYPE
-            resource_id = self.__di.invoker.id.hex
+            resource_id = self.__di.context.initiator.id.hex
             lang_iso_code = config.main_language_iso_code
 
+        # prepare the static URL path components
         jwt_token = self.__create_jwt_token(chat_type)
-        is_sponsored = self.__is_sponsored(self.__di.invoker.id)
+        is_sponsored = self.__is_sponsored(self.__di.context.initiator.id)
         url_type = "user" if settings_type in ("user", "intelligence") else settings_type
         if is_sponsored and settings_type in ("user", "intelligence"):
             page = "sponsorships"
@@ -108,22 +110,16 @@ class SettingsController:
         shortener = self.__di.url_shortener(long_url, valid_until = valid_until)
         return SettingsLinkResponse(settings_link = shortener.execute())
 
-    def create_help_link(self, chat_type: ChatConfigDB.ChatType | None = None) -> str:
-        chat_type = chat_type or self.__di.invoker_chat_type
-        if not chat_type:
-            raise ConfigurationError("Chat type not provided and invoker_chat is not available", MISSING_CHAT_CONTEXT)
-        external_id = resolve_external_id(self.__di.invoker, chat_type)
+    def create_help_link(self) -> str:
+        if self.__di.context.origin is None:
+            raise ConfigurationError("An origin chat is required to create a help link", MISSING_CHAT_CONTEXT)
+        external_id = resolve_external_id(self.__di.context.initiator, self.__di.context.origin.chat_type)
         if not external_id:
             raise AuthorizationError("User never sent a private message, cannot create settings link", NO_PRIVATE_CHAT)
 
-        lang_iso_code: str
-        if self.__di.invoker_chat:
-            chat_config = self.__di.invoker_chat
-            lang_iso_code = chat_config.language_iso_code or config.main_language_iso_code
-        else:
-            lang_iso_code = config.main_language_iso_code
+        lang_iso_code = self.__di.context.origin.language_iso_code or config.main_language_iso_code
 
-        jwt_token = self.__create_jwt_token(chat_type)
+        jwt_token = self.__create_jwt_token(self.__di.context.origin.chat_type)
         settings_url_base = f"{config.backoffice_url_base}/{lang_iso_code}/features"
         long_url = f"{settings_url_base}?{SETTINGS_TOKEN_VAR}={jwt_token}"
 
@@ -131,9 +127,9 @@ class SettingsController:
         shortener = self.__di.url_shortener(long_url, valid_until = valid_until)
         return shortener.execute()
 
-    def fetch_external_tools(self, user_id_hex: str) -> ExternalToolsResponse:
-        user = self.__di.authorization_service.authorize_for_user(self.__di.invoker, user_id_hex)
-        scoped_di = self.__di.clone(invoker_id = user.id.hex)
+    def fetch_external_tools(self, target_user: str | User) -> ExternalToolsResponse:
+        user = self.__di.authorization_service.authorize_for_user(self.__di.context.initiator, target_user)
+        scoped_di = self.__di.with_context(initiator = user)
 
         # build the provider list first because we will need it to sort the tools (and check access from cache)
         providers_response: list[ExternalToolProviderResponse] = []
@@ -156,22 +152,22 @@ class SettingsController:
 
         return ExternalToolsResponse(tools_response, providers_response, get_all_presets())
 
-    def fetch_products(self, user_id_hex: str) -> ProductsResponse:
-        user = self.__di.authorization_service.authorize_for_user(self.__di.invoker, user_id_hex)
+    def fetch_products(self, target_user: str | User) -> ProductsResponse:
+        user = self.__di.authorization_service.authorize_for_user(self.__di.context.initiator, target_user)
         products = [
             replace(product, url = f"{product.url}?user_id={user.id.hex}")
             for product in config.products.values()
         ]
         return ProductsResponse(products)
 
-    def fetch_user_settings(self, user_id_hex: str) -> UserSettingsResponse:
-        user = self.__di.authorization_service.authorize_for_user(self.__di.invoker, user_id_hex)
+    def fetch_user_settings(self, target_user: str | User) -> UserSettingsResponse:
+        user = self.__di.authorization_service.authorize_for_user(self.__di.context.initiator, target_user)
         return domain_to_api(user, self.__is_sponsored(user.id))
 
     def fetch_all_chat_settings(self) -> list[ChatSettingsResponse]:
-        log.d("Fetching all chats for invoker")
+        log.d("Fetching all chats for the initiator")
 
-        memberships = self.__di.authorization_service.update_all_chat_authorizations(self.__di.invoker)
+        memberships = self.__di.authorization_service.update_all_chat_authorizations(self.__di.context.initiator)
         if not memberships:
             log.d("  No memberships found")
             return []
@@ -198,34 +194,34 @@ class SettingsController:
 
         log.i(f"  Returning {len(results)} chats")
         return [
-            chat_to_api(chat = chat_config, membership = membership, is_own = is_own_chat(chat_config, self.__di.invoker))
+            chat_to_api(chat = chat_config, membership = membership, is_own = is_own_chat(chat_config, self.__di.context.initiator))  # ruff: ignore[line-too-long]
             for chat_config, membership in results
         ]
 
-    def fetch_chat_settings(self, chat_id: str) -> ChatSettingsResponse:
-        log.d(f"Fetching chat settings for chat '{chat_id}'")
-        chat_config = self.__di.authorization_service.validate_chat(chat_id)
+    def fetch_chat_settings(self, target_chat: str | ChatConfig) -> ChatSettingsResponse:
+        chat_config = self.__di.authorization_service.validate_chat(target_chat)
+        log.d(f"Fetching chat settings for chat '{chat_config.chat_id}'")
 
-        membership = self.__di.authorization_service.update_chat_authorization(self.__di.invoker, chat_config)
-        return chat_to_api(chat = chat_config, membership = membership, is_own = is_own_chat(chat_config, self.__di.invoker))
+        membership = self.__di.authorization_service.update_chat_authorization(self.__di.context.initiator, chat_config)
+        return chat_to_api(chat = chat_config, membership = membership, is_own = is_own_chat(chat_config, self.__di.context.initiator))  # ruff: ignore[line-too-long]
 
-    def save_chat_settings(self, chat_id: str, payload: ChatSettingsPayload) -> None:
-        log.d(f"Saving chat settings for chat '{chat_id}'")
+    def save_chat_settings(self, target_chat: str | ChatConfig, payload: ChatSettingsPayload) -> None:
         if payload.chat_config is None and payload.user_chat_config is None:
             raise ValidationError(
                 "Payload must contain at least one of 'chat_config' or 'user_chat_config'",
                 EMPTY_CHAT_SETTINGS_PAYLOAD,
             )
-        chat_config = self.__di.authorization_service.validate_chat(chat_id)
+        chat_config = self.__di.authorization_service.validate_chat(target_chat)
+        log.d(f"Saving chat settings for chat '{chat_config.chat_id}'")
 
         # chat_config write requires admin rights
         if payload.chat_config is not None:
-            self.__di.authorization_service.validate_chat_admin(self.__di.invoker, chat_config)
+            self.__di.authorization_service.validate_chat_admin(self.__di.context.initiator, chat_config)
             self.__apply_chat_config_changes(chat_config, payload.chat_config)
 
         # user_chat_config write is allowed for any member (membership is created on demand)
         if payload.user_chat_config is not None:
-            self.__apply_user_chat_config_changes(self.__di.invoker, chat_config, payload.user_chat_config)
+            self.__apply_user_chat_config_changes(self.__di.context.initiator, chat_config, payload.user_chat_config)
 
         log.i("Chat settings saved")
 
@@ -290,9 +286,10 @@ class SettingsController:
 
         self.__di.chat_config_repo.save(updated_chat_config)
 
-    def save_user_settings(self, user_id_hex: str, payload: UserSettingsPayload):
+    def save_user_settings(self, target_user: str | User, payload: UserSettingsPayload):
+        user_id_hex = target_user.id.hex if isinstance(target_user, User) else target_user
         log.d(f"Saving user settings for user '{user_id_hex}'")
-        user = self.__di.authorization_service.authorize_for_user(self.__di.invoker, user_id_hex)
+        user = self.__di.authorization_service.authorize_for_user(self.__di.context.initiator, target_user)
 
         # validate the given tool choices
         all_tool_ids = {tool.id for tool in ALL_EXTERNAL_TOOLS}
@@ -351,8 +348,8 @@ class SettingsController:
         return bool(self.__di.sponsorship_repo.get_all_by_receiver(user_id))
 
     def __create_jwt_token(self, chat_type: ChatConfigDB.ChatType) -> str:
-        external_id = resolve_external_id(self.__di.invoker, chat_type)
-        external_handle = resolve_external_handle(self.__di.invoker, chat_type)
+        external_id = resolve_external_id(self.__di.context.initiator, chat_type)
+        external_handle = resolve_external_handle(self.__di.context.initiator, chat_type)
 
         # Get platform-agnostic issuer name
         agent_user = resolve_agent_user(chat_type)
@@ -360,7 +357,7 @@ class SettingsController:
 
         token_payload = {
             "iss": issuer_name,  # issuer, app name
-            "sub": self.__di.invoker.id.hex,  # subject, user's unique identifier
+            "sub": self.__di.context.initiator.id.hex,  # subject, user's unique identifier
             "platform": chat_type.value,  # origin of the token
             **({"platform_id": external_id} if external_id else {}),
             **({"platform_handle": external_handle} if external_handle else {}),

@@ -36,9 +36,8 @@ class MessageBurstServiceTest(TestCase):
         self.di = self.enterContext(di_for_tests())
         author = self.di.user_repo.save(domain.user())
         chat = self.di.chat_config_repo.save(domain.chat_config(is_private = True, external_id = "123"))
-        self.di.inject_invoker(author)
-        self.di.inject_invoker_chat(chat)
         self.di.chat_membership_repo.save(domain.chat_membership(user_id = author.id, chat_id = chat.chat_id))
+        self.di = self.di.with_context(initiator = author, origin = chat)
         message = self.di.chat_message_repo.save(domain.chat_message(
             chat_id = chat.chat_id,
             author_id = author.id,
@@ -69,8 +68,8 @@ class MessageBurstServiceTest(TestCase):
             text = raw_message_text,
             sent_at = datetime.now(),
         ))
-        self.di.inject_invoker(author)
-        self.di.inject_invoker_chat(chat)
+        self.di = self.di.with_context(initiator = author, origin = chat)
+        self.service = self.di.message_burst_service
         cast(FakeUrlShortener, self.di.url_shortener("https://example.com/settings")).short_url = (
             "https://example.com/settings?token=abc123"
         )
@@ -268,7 +267,7 @@ class MessageBurstServiceTest(TestCase):
         )
         self.assertEqual(self.model.prompts, [])
 
-    def test_first_unfunded_command_charges_invoker_into_overdraft(self):
+    def test_first_unfunded_command_charges_initiator_into_overdraft(self):
         message = self.__prepare_whatsapp_message("/settings")
 
         self.assertFalse(self.service.process_message(message, command_only = True))

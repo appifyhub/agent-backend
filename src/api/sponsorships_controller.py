@@ -6,6 +6,7 @@ from db.model.user import UserDB
 from di.di import DI
 from features.integrations.integrations import lookup_user_by_handle, resolve_any_external_handle
 from features.sponsorships.sponsorship_service import SponsorshipService
+from features.users.user import User
 from util import log
 from util.config import config
 from util.error_codes import INVALID_PLATFORM, SPONSORSHIP_OPERATION_FAILED, UNSPONSOR_SELF_FAILED
@@ -19,13 +20,13 @@ class SponsorshipsController:
     def __init__(self, di: DI):
         self.__di = di
 
-    def fetch_sponsorships(self, user_id_hex: str) -> dict[str, Any]:
-        log.d(f"Fetching sponsorships for user '{user_id_hex}'")
-        user = self.__di.authorization_service.authorize_for_user(self.__di.invoker, user_id_hex)
+    def fetch_sponsorships(self, user: str | User) -> dict[str, Any]:
+        user = self.__di.authorization_service.authorize_for_user(self.__di.context.initiator, user)
+        log.d(f"Fetching sponsorships for user '{user.id.hex}'")
         sponsorships = self.__di.sponsorship_repo.get_all_by_sponsor(user.id)
         max_sponsorships = (
             config.max_sponsorships_per_user
-            if self.__di.invoker.group != UserDB.Group.developer
+            if self.__di.context.initiator.group != UserDB.Group.developer
             else config.max_users
         )
         if not sponsorships:
@@ -61,8 +62,8 @@ class SponsorshipsController:
         }
 
     def sponsor_user(self, sponsor_user_id_hex: str, payload: SponsorshipPayload) -> dict[str, Any]:
-        user = self.__di.authorization_service.authorize_for_user(self.__di.invoker, sponsor_user_id_hex)
-        log.d(f"Sponsoring user {payload.platform}/'@{payload.platform_handle}' by '{self.__di.invoker.id.hex}'")
+        user = self.__di.authorization_service.authorize_for_user(self.__di.context.initiator, sponsor_user_id_hex)
+        log.d(f"Sponsoring user {payload.platform}/'@{payload.platform_handle}' by '{self.__di.context.initiator.id.hex}'")
         chat_type = ChatConfigDB.ChatType.lookup(payload.platform)
         if not chat_type:
             raise ValidationError(f"Unsupported platform: {payload.platform}", INVALID_PLATFORM)
@@ -100,8 +101,8 @@ class SponsorshipsController:
         }
 
     def unsponsor_user(self, sponsor_user_id_hex: str, platform: str, platform_handle: str):
-        user = self.__di.authorization_service.authorize_for_user(self.__di.invoker, sponsor_user_id_hex)
-        log.d(f"Unsponsoring user {platform}/'@{platform_handle}' by '{self.__di.invoker.id.hex}'")
+        user = self.__di.authorization_service.authorize_for_user(self.__di.context.initiator, sponsor_user_id_hex)
+        log.d(f"Unsponsoring user {platform}/'@{platform_handle}' by '{self.__di.context.initiator.id.hex}'")
         chat_type = ChatConfigDB.ChatType.lookup(platform)
         if not chat_type:
             raise ValidationError(f"Unsupported platform: {platform}", INVALID_PLATFORM)
@@ -114,8 +115,8 @@ class SponsorshipsController:
             raise InternalError(message, SPONSORSHIP_OPERATION_FAILED)
         log.i(f"  Successfully unsponsored '@{platform_handle}'")
 
-    def unsponsor_self(self, user_id_hex: str):
-        user = self.__di.authorization_service.authorize_for_user(self.__di.invoker, user_id_hex)
+    def unsponsor_self(self, user: str | User):
+        user = self.__di.authorization_service.authorize_for_user(self.__di.context.initiator, user)
         log.d(f"User '{user.id.hex}' is unsponsoring themselves")
         result, message = self.__di.sponsorship_service.unsponsor_self(user.id.hex)
         if result == SponsorshipService.Result.failure:

@@ -17,15 +17,15 @@ def respond_with_asset_alerts(di: DI) -> dict:
     triggered_alerts = service.get_triggered_alerts()
     translation_caches_all: dict[str, TranslationsCache] = {}
     for triggered_alert in triggered_alerts:
-        scoped_di: DI
         # try to summarize the announcement first
         try:
             chat_config = di.chat_config_repo.get(triggered_alert.chat_id)
             if not chat_config:
                 raise NotFoundError(f"Chat config not found for chat {triggered_alert.chat_id}", CHAT_CONFIG_NOT_FOUND)
-            scoped_di = di.clone(invoker_id = triggered_alert.owner_id.hex, invoker_chat_id = chat_config.chat_id.hex)
-            scoped_di.spending_service.validate_message_delivery_pre_flight(chat_config, scoped_di.invoker.id)
-            scoped_di.rollback_db_session()
+            scoped_di = di.with_context(initiator = triggered_alert.owner_id, origin = chat_config)
+            scoped_di = scoped_di.with_target(user = None, chat = chat_config)
+            scoped_di.spending_service.validate_message_delivery_pre_flight(chat_config, triggered_alert.owner_id)
+            scoped_di.release_context()
 
             # find the correct translations cache for this alert
             asset_type = triggered_alert.asset_type.value
@@ -71,8 +71,8 @@ def respond_with_asset_alerts(di: DI) -> dict:
 
         # now let's send the announcement to each chat
         try:
-            scoped_di.rollback_db_session()
-            scoped_di.platform_bot_sdk().send_text_message(str(chat_config.external_id), announcement_text)
+            scoped_di.release_context()
+            scoped_di.platform_bot_sdk().send_text_message(scoped_di.target.chat, announcement_text)
             chats_notified += 1
         except Exception as e:
             log.w(f"Chat notification failed for chat #{triggered_alert.chat_id}", e)

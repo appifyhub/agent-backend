@@ -16,6 +16,8 @@ from features.currencies.asset_alert_responder import respond_with_asset_alerts
 from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.external_tool import ToolType
 from features.external_tools.intelligence_presets import default_tool_for
+from features.integrations.integrations import resolve_agent_user
+from features.users.user import User
 from util.error_codes import UNEXPECTED_ERROR
 from util.errors import ExternalServiceError
 
@@ -23,6 +25,7 @@ from util.errors import ExternalServiceError
 class AssetAlertResponderTest(TestCase):
 
     di: DI
+    user: User
     chat: ChatConfig
     tool: ConfiguredTool
     model: FakeChatModel
@@ -32,9 +35,9 @@ class AssetAlertResponderTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(self.di.user_repo.save(stubs.domain.user()))
+        self.user = self.di.user_repo.save(stubs.domain.user())
         self.chat = self.di.chat_config_repo.save(stubs.domain.chat_config())
-        self.di.inject_invoker_chat(self.chat)
+        self.di = self.di.with_context(initiator = self.user, origin = self.chat)
         self.tool = self.di.tool_choice_resolver.require_tool(ToolType.copywriting, default_tool_for(ToolType.copywriting))
         self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(self.tool))
         self.http = cast(FakeHTTPClient, self.di.http_client())
@@ -56,7 +59,7 @@ class AssetAlertResponderTest(TestCase):
 
     def test_sys_announcement_generation_does_not_require_delivery_credits(self):
         user = self.di.user_repo.save(replace(
-            self.di.invoker,
+            self.user,
             credit_balance = 0.0,
             whatsapp_user_id = "15551234567",
         ))
@@ -69,8 +72,7 @@ class AssetAlertResponderTest(TestCase):
             chat_id = chat.chat_id,
             user_id = user.id,
         ))
-        self.di.inject_invoker(user)
-        self.di.inject_invoker_chat(chat)
+        self.di = self.di.refreshed()
         tool = replace(self.tool, payer_id = user.id, uses_credits = False)
         self.model.responses.append(stubs.external.ai_message(content = "System announcement"))
 
@@ -91,7 +93,8 @@ class AssetAlertResponderTest(TestCase):
             stubs.external.ai_message(content = "Bitcoin price increased"),
         ])
 
-        result = respond_with_asset_alerts(self.di)
+        batch_di = self.di.with_context(initiator = resolve_agent_user(ChatConfigDB.ChatType.background), origin = None)
+        result = respond_with_asset_alerts(batch_di)
 
         self.assertEqual(result, {
             "alerts_triggered": 2, "announcements_created": 2, "chats_affected": 2, "chats_notified": 2,
@@ -99,6 +102,8 @@ class AssetAlertResponderTest(TestCase):
         for chat in (self.chat, other_chat):
             self.assertEqual([message["text"] for message in self.bot.get_sent_messages(chat.external_id)], ["Bitcoin price increased"])  # ruff: ignore[line-too-long]
         self.assertEqual(len(self.model.prompts), 2)
+        records = self.di.usage_record_repo.get_by_user(self.user.id, purpose = ToolType.copywriting.value)
+        self.assertCountEqual([record.chat_id for record in records], [self.chat.chat_id, other_chat.chat_id])
 
     def test_no_triggered_alerts(self):
         result = respond_with_asset_alerts(self.di)
@@ -128,7 +133,7 @@ class AssetAlertResponderTest(TestCase):
 
     def test_uncached_announcement_blocks_unfunded_whatsapp_before_model(self):
         user = self.di.user_repo.save(replace(
-            self.di.invoker,
+            self.user,
             credit_balance = 0.0,
             whatsapp_user_id = "15551234567",
         ))
@@ -213,7 +218,7 @@ class AssetAlertResponderTest(TestCase):
             user_id = other_owner.id,
         ))
         self.di.price_alert_repo.save(stubs.domain.price_alert(
-            owner_id = self.di.invoker.id,
+            owner_id = self.user.id,
             chat_id = self.chat.chat_id,
         ))
         self.di.price_alert_repo.save(stubs.domain.price_alert(

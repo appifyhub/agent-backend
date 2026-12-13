@@ -13,7 +13,6 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.requests import Request as StarletteRequest
 
-from api.auth import CliTokenClaims
 from api.mapper.cli_chat_api_mapper import delivery_to_api, domain_to_api
 from api.model.cli_chat_response import CliChatResponse
 from api.model.cli_connect_payload import CliConnectPayload
@@ -24,10 +23,12 @@ from api.model.cli_notify_user_payload import CliNotifyUserPayload
 from api.model.cli_status_response import CliStatusResponse
 from di.di import DI
 from features.integrations.integrations import resolve_any_external_handle
+from features.users.user import User
 from util import log
 from util.config import config
 from util.error_codes import CLI_ACCESS_REVOKED, INVALID_LIMIT, INVALID_NOTIFICATION_MESSAGE, MISSING_CONTENT
 from util.errors import AuthenticationError, ValidationError
+from util.functions import parse_user_id
 
 type CliNotifyPayloadAll = CliNotifyUserPayload | CliNotifyChatPayload
 
@@ -63,39 +64,43 @@ class CliController:
             credit_balance = connection.user.credit_balance,
         )
 
-    def require_valid_cli_token(self, claims: CliTokenClaims) -> None:
-        user = self.__di.authorization_service.validate_user(claims.user_id)
-        if claims.generation != user.cli_token_generation:
+    def require_valid_cli_token(self) -> User:
+        user = self.__di.authorization_service.validate_user(self.__di.context.auth.user_id)
+        if self.__di.context.auth.cli_generation != user.cli_token_generation:
             raise AuthenticationError("CLI access was revoked", CLI_ACCESS_REVOKED)
+        return user
 
-    def revoke_all(self, user_id_hex: str) -> None:
-        log.d(f"Revoking all CLI access for user '{user_id_hex}'")
-        self.__di.authorization_service.authorize_for_user(self.__di.invoker, user_id_hex)
+    def revoke_all(self, user: str | User) -> None:
+        user = self.__di.authorization_service.authorize_for_user(self.__di.context.initiator, user)
+        log.d(f"Revoking all CLI access for user '{user.id.hex}'")
         self.__di.cli_access_service.revoke_all()
 
     def list_chats(self) -> list[CliChatResponse]:
-        log.d(f"Listing CLI chats for user '{self.__di.invoker.id.hex}'")
-        chats = self.__di.authorization_service.get_authorized_chats(self.__di.invoker)
+        log.d(f"Listing CLI chats for user '{self.__di.context.initiator.id.hex}'")
+        chats = self.__di.authorization_service.get_authorized_chats(self.__di.context.initiator)
         return [domain_to_api(chat) for chat in chats]
 
-    async def handle_notify_user(self, request: StarletteRequest, claims: CliTokenClaims, user_id_hex: str) -> CliNotifyResponse:
-        return await self.__handle_notify(request, claims, user_id_hex, CliNotifyUserPayload)
+    async def handle_notify_user(self, request: StarletteRequest, user_id_hex: str) -> CliNotifyResponse:
+        return await self.__handle_notify(request, user_id_hex, CliNotifyUserPayload)
 
-    async def handle_notify_chat(self, request: StarletteRequest, claims: CliTokenClaims, chat_id: str) -> CliNotifyResponse:
-        return await self.__handle_notify(request, claims, chat_id, CliNotifyChatPayload)
+    async def handle_notify_chat(self, request: StarletteRequest, chat_id: str) -> CliNotifyResponse:
+        return await self.__handle_notify(request, chat_id, CliNotifyChatPayload)
 
-    async def __handle_notify(self, request: StarletteRequest, claims: CliTokenClaims, target_id: str, model: type[CliNotifyPayloadAll]) -> CliNotifyResponse:  # ruff: ignore[line-too-long]
+    async def __handle_notify(self, request: StarletteRequest, target_id: str, model: type[CliNotifyPayloadAll]) -> CliNotifyResponse:  # ruff: ignore[line-too-long]
         def check_token() -> None:
             with self.__di.new_session() as db:
-                self.__di.clone(db = db).cli_controller.require_valid_cli_token(claims)
+                self.__di.with_session(db).cli_controller.require_valid_cli_token()
 
         def send(payload: CliNotifyPayloadAll, attachments: list[tuple[Path, str]] | None) -> CliNotifyResponse:
             with self.__di.new_session() as db:
-                controller = self.__di.clone(db = db).cli_controller
-                controller.require_valid_cli_token(claims)
+                di = self.__di.with_session(db)
+                initiator = di.cli_controller.require_valid_cli_token()
+                di = di.with_context(initiator = initiator)
+                hostname = di.context.auth.cli_hostname
                 if isinstance(payload, CliNotifyUserPayload):
-                    return controller.notify_user(claims.hostname, target_id, payload, attachments)
-                return controller.notify_chat(claims.hostname, target_id, payload, attachments)
+                    di = di.with_target(user = parse_user_id(target_id))
+                    return di.cli_controller.notify_user(hostname, di.target.user, payload, attachments)
+                return di.cli_controller.notify_chat(hostname, target_id, payload, attachments)
 
         # check if multi-part form is sent, i.e. attachments are added to the payload
         if request.headers.get("content-type", "").partition(";")[0].strip().lower() == "multipart/form-data":
@@ -108,14 +113,14 @@ class CliController:
         payload = await _parse_json_payload(request, model)
         return await run_in_threadpool(send, payload, None)
 
-    def notify_user(self, hostname: str, user_id_hex: str, payload: CliNotifyUserPayload, attachments: list[tuple[Path, str]] | None) -> CliNotifyResponse:  # ruff: ignore[line-too-long]
-        log.d(f"Notifying user '{user_id_hex}' from a CLI")
-        self.__di.authorization_service.authorize_for_user(self.__di.invoker, user_id_hex)
-        delivery = self.__di.cli_notify_service.notify_invoker(hostname, payload.message, payload.platform, attachments)
+    def notify_user(self, hostname: str, user: str | User, payload: CliNotifyUserPayload, attachments: list[tuple[Path, str]] | None) -> CliNotifyResponse:  # ruff: ignore[line-too-long]
+        user = self.__di.authorization_service.authorize_for_user(self.__di.context.initiator, user)
+        log.d(f"Notifying user '{user.id.hex}' from a CLI")
+        delivery = self.__di.cli_notify_service.notify_initiator(hostname, payload.message, payload.platform, attachments)
         return delivery_to_api(delivery.chat, delivery.user)
 
     def notify_chat(self, hostname: str, chat_id: str | UUID, payload: CliNotifyChatPayload, attachments: list[tuple[Path, str]] | None) -> CliNotifyResponse:  # ruff: ignore[line-too-long]
-        log.d(f"Notifying chat '{chat_id}' for user '{self.__di.invoker.id.hex}' from a CLI")
+        log.d(f"Notifying chat '{chat_id}' for user '{self.__di.context.initiator.id.hex}' from a CLI")
         delivery = self.__di.cli_notify_service.notify_chat(hostname, chat_id, payload.message, attachments)
         return delivery_to_api(delivery.chat, delivery.user)
 

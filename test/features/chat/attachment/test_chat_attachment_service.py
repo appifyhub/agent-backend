@@ -17,7 +17,8 @@ from features.chat.attachment.chat_attachment_repo import ChatAttachmentReposito
 from features.chat.attachment.chat_attachment_service import ChatAttachmentService
 from features.chat.attachment.storage.attachment_storage import AttachmentStorage
 from util.config import config
-from util.errors import AuthorizationError, ExternalServiceError, NotFoundError, ValidationError
+from util.error_codes import ATTACHMENT_NOT_FOUND, MISSING_CHAT_CONTEXT, NOT_CHAT_MEMBER
+from util.errors import AuthorizationError, ConfigurationError, ExternalServiceError, NotFoundError, ValidationError
 
 
 class ChatAttachmentServiceTest(unittest.TestCase):
@@ -30,8 +31,7 @@ class ChatAttachmentServiceTest(unittest.TestCase):
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
         self.repo = self.di.chat_attachment_repo
-        self.di.inject_invoker(stubs.domain.user())
-        self.di.inject_invoker_chat(stubs.domain.chat_config())
+        self.di = self.di.with_context(initiator = stubs.domain.user(), origin = stubs.domain.chat_config())
         self.di.chat_membership_service.save(stubs.domain.chat_membership())
         self.storage = self.di.attachment_storage
         self.service = self.di.chat_attachment_service
@@ -61,7 +61,7 @@ class ChatAttachmentServiceTest(unittest.TestCase):
         self.assertEqual(stored_metadata.id, attachment.id)
         self.assertEqual(stored_metadata.mime_type, "image/png")
         self.assertEqual(stored_metadata.extension, "png")
-        self.assertEqual(stored_metadata.uploader_user_id, self.di.invoker.id)
+        self.assertEqual(stored_metadata.uploader_user_id, self.di.context.initiator.id)
         self.assertEqual(stored_content, content)
 
         self.assertEqual(self.repo.get(result.id), result)
@@ -71,7 +71,7 @@ class ChatAttachmentServiceTest(unittest.TestCase):
         self.assertEqual(result.extension, "png")
         self.assertTrue(self.storage.owns_uri(result.last_url))
         self.assertTrue(result.last_url.endswith(result.uri))
-        self.assertEqual(result.uploader_user_id, self.di.invoker.id)
+        self.assertEqual(result.uploader_user_id, self.di.context.initiator.id)
 
         public_url = self.service.create_public_url(result)
         token = public_url.url.rsplit("/", 1)[1]
@@ -79,7 +79,7 @@ class ChatAttachmentServiceTest(unittest.TestCase):
         jwt_claims = verify_jwt_token(token)
         self.assertEqual(public_claims.attachment_id, attachment.id)
         self.assertEqual(public_claims.chat_id, attachment.chat_id.hex)
-        self.assertEqual(public_claims.issuer_user_id, self.di.invoker_id)
+        self.assertEqual(public_claims.issuer_user_id, self.di.context.initiator.id.hex)
         self.assertLessEqual(abs(public_url.valid_until - jwt_claims["exp"]), 1)
 
     def test_save_deletes_old_object_when_extension_changes(self):
@@ -576,6 +576,15 @@ class ChatAttachmentServiceTest(unittest.TestCase):
             self.storage.open(attachment)
         self.assertEqual(self.repo.get_all(), [attachment])
 
+    def test_save_rejects_public_url_when_attachment_id_now_belongs_to_another_chat(self):
+        attachment = self.repo.save(stubs.domain.chat_attachment())
+        link = self.service.create_public_url(attachment)
+        self.repo.save(replace(attachment, chat_id = uuid4()))
+
+        with self.assertRaises(NotFoundError) as raised:
+            self.service.save(stubs.domain.chat_attachment(id = "new", external_id = None), remote_url = link.url)
+        self.assertEqual(raised.exception.error_code, ATTACHMENT_NOT_FOUND)
+
     def test_save_with_own_private_url_returns_existing_attachment(self):
         attachment = stubs.domain.chat_attachment(
             id = "attachment-id",
@@ -754,6 +763,13 @@ class ChatAttachmentServiceTest(unittest.TestCase):
 
         self.assertIn("No attachment IDs or URLs provided", str(context.exception))
 
+    def test_resolve_attachments_requires_origin(self):
+        service = self.di.with_context(origin = None).chat_attachment_service
+        with self.assertRaises(ConfigurationError) as context:
+            service.resolve_attachments(["attachment-id"], None)
+
+        self.assertEqual(context.exception.error_code, MISSING_CHAT_CONTEXT)
+
     def test_resolve_attachments_rejects_empty_attachment_id(self):
         with self.assertRaises(ValidationError) as context:
             self.service.resolve_attachments([""], [])
@@ -801,10 +817,10 @@ class ChatAttachmentServiceTest(unittest.TestCase):
         attachment = stubs.domain.chat_attachment(id = "attachment-id")
         self.repo.save(attachment)
         non_member = self.di.user_repo.save(stubs.domain.user(id = uuid4()))
-        self.di.inject_invoker(non_member)
+        service = self.di.with_context(initiator = non_member).chat_attachment_service
 
         with self.assertRaises(AuthorizationError):
-            self.service.resolve_attachments(["attachment-id"], None)
+            service.resolve_attachments(["attachment-id"], None)
 
     def test_resolve_image_attachments_accepts_supported_mime_type_or_extension(self):
         attachment = stubs.domain.chat_attachment(
@@ -873,6 +889,14 @@ class ChatAttachmentServiceTest(unittest.TestCase):
 
         self.assertTrue(self.service.is_own_storage_uri(uri))
         self.assertFalse(self.service.is_own_storage_uri("other://locator"))
+
+    def test_non_member_cannot_issue_signed_attachment_link(self):
+        attachment = self.repo.save(stubs.domain.chat_attachment())
+        self.di.chat_membership_repo.delete(self.di.context.initiator.id, attachment.chat_id)
+        with self.assertRaises(AuthorizationError) as context:
+            self.service.create_public_url(attachment)
+
+        self.assertEqual(context.exception.error_code, NOT_CHAT_MEMBER)
 
     def test_create_public_url_does_not_persist_delivery_metadata(self):
         attachment = stubs.domain.chat_attachment(

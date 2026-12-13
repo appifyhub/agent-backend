@@ -26,7 +26,7 @@ class UsageControllerTest(TestCase):
             id = UUID("22222222-2222-4222-8222-b22222222222"),
             telegram_user_id = None, whatsapp_user_id = None, connect_key = "OTHER-USER",
         ))
-        self.di.inject_invoker(self.user)
+        self.di = self.di.with_context(initiator = self.user)
         self.controller = self.di.usage_controller
 
     def test_fetch_usage_records_success(self):

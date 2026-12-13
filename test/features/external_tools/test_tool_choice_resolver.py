@@ -18,11 +18,9 @@ from features.external_tools.tool_choice_resolver import ToolChoiceResolver, Too
 class ToolChoiceResolverTest(TestCase):
 
     di: DI
-    resolver: ToolChoiceResolver
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.resolver = self.di.tool_choice_resolver
 
     def test_find_tool_by_id_success_existing_tool(self):
         tool = ToolChoiceResolver.find_tool_by_id(GPT_6_1_TERRA.id)
@@ -50,6 +48,22 @@ class ToolChoiceResolverTest(TestCase):
         self.assertGreater(len(tools), 1)
         for tool in tools:
             self.assertIn(ToolType.chat, tool.types)
+
+    def test_astra_replacement_is_selectable_for_each_supported_purpose(self):
+        self.assertIsNone(ToolChoiceResolver.find_tool_by_id("gpt-6.2-astra"))
+        for purpose in (ToolType.chat, ToolType.reasoning, ToolType.copywriting, ToolType.vision):
+            with self.subTest(purpose = purpose):
+                tools = ToolChoiceResolver.get_prioritized_tools(purpose, user_choice_tool = "gpt-6.3-astra")
+                self.assertEqual(tools[0].id, "gpt-6.3-astra")
+
+    def test_replicate_nano_banana_3_is_selectable_alongside_existing_models(self):
+        tools = ToolChoiceResolver.get_prioritized_tools(ToolType.images_gen, user_choice_tool = "google/nano-banana-3")
+
+        self.assertEqual(tools[0].id, "google/nano-banana-3")
+        self.assertEqual(tools[0].provider.id, "replicate")
+        ids = {tool.id for tool in tools}
+        self.assertIn("google/nano-banana-2.1", ids)
+        self.assertIn("google/nano-banana-pro", ids)
 
     def test_get_prioritized_tools_only_user_choice(self):
         tools = ToolChoiceResolver.get_prioritized_tools(
@@ -125,9 +139,9 @@ class ToolChoiceResolverTest(TestCase):
 
     def test_get_tool_success_user_has_access_to_user_choice(self):
         user = stubs.domain.user(tool_choice_chat = CLAUDE_5_5_SONNET.id, anthropic_key = SecretStr("test_token"))
-        self.di.inject_invoker(user)
+        resolver = self.di.with_context(initiator = user).tool_choice_resolver
 
-        result = self.resolver.get_tool(ToolType.chat)
+        result = resolver.get_tool(ToolType.chat)
 
         self.assertEqual(result, stubs.domain.configured_tool(
             definition = CLAUDE_5_5_SONNET,
@@ -137,14 +151,15 @@ class ToolChoiceResolverTest(TestCase):
         ))
 
     def test_get_tool_success_user_no_access_to_user_choice_but_has_access_to_others(self):
-        self.di.inject_invoker(stubs.domain.user(
+        user = stubs.domain.user(
             tool_choice_chat = CLAUDE_5_5_SONNET.id,
             anthropic_key = None,
             open_ai_key = SecretStr("test_token"),
             credit_balance = 0,
-        ))
+        )
+        resolver = self.di.with_context(initiator = user).tool_choice_resolver
 
-        result = self.resolver.get_tool(ToolType.chat)
+        result = resolver.get_tool(ToolType.chat)
 
         self.assertIsNotNone(result)
         assert result is not None
@@ -160,9 +175,9 @@ class ToolChoiceResolverTest(TestCase):
             open_ai_key = SecretStr("test_token"),
             credit_balance = 0,
         )
-        self.di.inject_invoker(user)
+        resolver = self.di.with_context(initiator = user).tool_choice_resolver
 
-        result = self.resolver.get_tool(ToolType.chat, default_tool = GPT_6_1_TERRA.id)
+        result = resolver.get_tool(ToolType.chat, default_tool = GPT_6_1_TERRA.id)
 
         self.assertEqual(result, stubs.domain.configured_tool(
             definition = GPT_6_1_TERRA,
@@ -172,7 +187,7 @@ class ToolChoiceResolverTest(TestCase):
         ))
 
     def test_get_tool_failure_no_access_to_any_tool(self):
-        self.di.inject_invoker(stubs.domain.user(
+        user = stubs.domain.user(
             tool_choice_chat = CLAUDE_5_5_SONNET.id,
             open_ai_key = None,
             anthropic_key = None,
@@ -180,17 +195,18 @@ class ToolChoiceResolverTest(TestCase):
             perplexity_key = None,
             x_ai_key = None,
             credit_balance = 0,
-        ))
+        )
+        resolver = self.di.with_context(initiator = user).tool_choice_resolver
 
-        result = self.resolver.get_tool(ToolType.chat)
+        result = resolver.get_tool(ToolType.chat)
 
         self.assertIsNone(result)
 
     def test_require_tool_success(self):
         user = stubs.domain.user(tool_choice_chat = CLAUDE_5_5_SONNET.id, anthropic_key = SecretStr("test_token"))
-        self.di.inject_invoker(user)
+        resolver = self.di.with_context(initiator = user).tool_choice_resolver
 
-        result = self.resolver.require_tool(ToolType.chat)
+        result = resolver.require_tool(ToolType.chat)
 
         self.assertEqual(result, stubs.domain.configured_tool(
             definition = CLAUDE_5_5_SONNET,
@@ -200,7 +216,7 @@ class ToolChoiceResolverTest(TestCase):
         ))
 
     def test_require_tool_failure_raises_exception(self):
-        self.di.inject_invoker(stubs.domain.user(
+        user = stubs.domain.user(
             tool_choice_chat = CLAUDE_5_5_SONNET.id,
             open_ai_key = None,
             anthropic_key = None,
@@ -208,14 +224,15 @@ class ToolChoiceResolverTest(TestCase):
             perplexity_key = None,
             x_ai_key = None,
             credit_balance = 0,
-        ))
+        )
+        resolver = self.di.with_context(initiator = user).tool_choice_resolver
 
         with self.assertRaises(ToolResolutionError) as context:
-            self.resolver.require_tool(ToolType.chat)
+            resolver.require_tool(ToolType.chat)
 
         error_message = str(context.exception)
         self.assertIn("Unable to resolve a tool for 'chat'", error_message)
-        self.assertIn(self.di.invoker.id.hex, error_message)
+        self.assertIn(user.id.hex, error_message)
 
     def test_user_tool_choice_mapping_through_public_interface(self):
         user = stubs.domain.user(
@@ -224,7 +241,7 @@ class ToolChoiceResolverTest(TestCase):
             anthropic_key = SecretStr("test_token_1"),
             open_ai_key = SecretStr("test_token_2"),
         )
-        self.di.inject_invoker(user)
+        resolver = self.di.with_context(initiator = user).tool_choice_resolver
 
         for purpose, definition, token in (
             (ToolType.chat, CLAUDE_5_5_SONNET, user.anthropic_key),
@@ -233,7 +250,7 @@ class ToolChoiceResolverTest(TestCase):
             (ToolType.videos_gen, VIDEO_GEN_P_VIDEO, user.replicate_key),
         ):
             with self.subTest(purpose = purpose):
-                result = self.resolver.get_tool(purpose)
+                result = resolver.get_tool(purpose)
 
                 self.assertEqual(result, stubs.domain.configured_tool(
                     definition = definition,

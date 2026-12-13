@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import dataclass
 
 from di.di import DI
+from di.execution_context import AuthContext, InteractionClient, InteractionContext, InteractionType
 from features.chat.command_processor import is_known_command
 from features.chat.message_burst import ScheduledChatMessageBurst
 from features.chat.telegram.model.update import Update
@@ -16,25 +17,20 @@ class _IngressOutcome:
     processed: bool = False
 
 
-async def respond_to_update(update: Update) -> bool:
-    outcome = await asyncio.to_thread(_ingest_update, update)
+async def respond_to_update(update: Update, auth: AuthContext | None) -> bool:
+    di = DI(context = InteractionContext(mode = InteractionType.chat, client = InteractionClient.telegram, auth = auth))
+    outcome = await asyncio.to_thread(__ingest_update, update, di)
     if outcome.scheduled_burst is None:
         return outcome.processed
-    return await _process_scheduled_burst(outcome.scheduled_burst)
+    return await di.message_burst_service.process_after_quiet_period(scheduled = outcome.scheduled_burst)
 
 
-async def _process_scheduled_burst(scheduled: ScheduledChatMessageBurst) -> bool:
-    di = DI(invoker_id = scheduled.author_id.hex, invoker_chat_id = scheduled.chat_id.hex)
-    return await di.message_burst_service.process_after_quiet_period(scheduled = scheduled)
-
-
-def _ingest_update(update: Update) -> _IngressOutcome:
+def __ingest_update(update: Update, di: DI) -> _IngressOutcome:
     if config.log_telegram_update:
         log.t(f"Received a Telegram update: `{update}`")
 
-    di = DI()
     with di.new_session() as db:
-        di.inject_db_session(db)
+        di = di.with_session(db)
         try:
             # store and map to domain models (throws in case of error)
             resolved_domain_data = di.telegram_chat_inbound_service.ingest_update(update)
@@ -46,13 +42,12 @@ def _ingest_update(update: Update) -> _IngressOutcome:
                 log.d("Not responding to messages without author")
                 return _IngressOutcome()
 
-            di.inject_invoker(resolved_domain_data.author)
-            di.inject_invoker_chat(resolved_domain_data.chat)
             agent_handle = resolve_external_handle(
                 resolve_agent_user(resolved_domain_data.chat.chat_type),
                 resolved_domain_data.chat.chat_type,
             )
             if is_known_command(resolved_domain_data.raw_message_text, agent_handle):
+                di = di.with_context(initiator = resolved_domain_data.author, origin = resolved_domain_data.chat)
                 return _IngressOutcome(
                     processed = di.message_burst_service.process_message(
                         resolved_domain_data,

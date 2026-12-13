@@ -25,7 +25,7 @@ class ToolChoiceResolver:
         self.__di = di
 
     def get_tool(self, purpose: ToolType, default_tool: str | ExternalTool | None = None) -> ConfiguredTool | None:
-        log.t(f"Resolving tool for type '{purpose.value}' for user '{self.__di.invoker.id.hex}'")
+        log.t(f"Resolving tool for type '{purpose.value}' for user '{self.__di.context.initiator.id.hex}'")
 
         # 1. find the user's choice for this purpose
         user_choice_tool_id: str | None = self.__get_user_tool_choice(purpose)
@@ -65,37 +65,37 @@ class ToolChoiceResolver:
     def require_tool(self, purpose: ToolType, default_tool: str | ExternalTool | None = None) -> ConfiguredTool:
         result = self.get_tool(purpose, default_tool)
         if result is None:
-            raise ToolResolutionError(purpose, self.__di.invoker.id.hex)
+            raise ToolResolutionError(purpose, self.__di.context.initiator.id.hex)
         return result
 
     def __get_user_tool_choice(self, purpose: ToolType) -> str | None:
         match purpose:
             case ToolType.chat:
-                return self.__di.invoker.tool_choice_chat
+                return self.__di.context.initiator.tool_choice_chat
             case ToolType.reasoning:
-                return self.__di.invoker.tool_choice_reasoning
+                return self.__di.context.initiator.tool_choice_reasoning
             case ToolType.copywriting:
-                return self.__di.invoker.tool_choice_copywriting
+                return self.__di.context.initiator.tool_choice_copywriting
             case ToolType.vision:
-                return self.__di.invoker.tool_choice_vision
+                return self.__di.context.initiator.tool_choice_vision
             case ToolType.hearing:
-                return self.__di.invoker.tool_choice_hearing
+                return self.__di.context.initiator.tool_choice_hearing
             case ToolType.images_gen:
-                return self.__di.invoker.tool_choice_images_gen
+                return self.__di.context.initiator.tool_choice_images_gen
             case ToolType.videos_gen:
-                return self.__di.invoker.tool_choice_videos_gen
+                return self.__di.context.initiator.tool_choice_videos_gen
             case ToolType.search:
-                return self.__di.invoker.tool_choice_search
+                return self.__di.context.initiator.tool_choice_search
             case ToolType.embedding:
-                return self.__di.invoker.tool_choice_embedding
+                return self.__di.context.initiator.tool_choice_embedding
             case ToolType.api_fiat_exchange:
-                return self.__di.invoker.tool_choice_api_fiat_exchange
+                return self.__di.context.initiator.tool_choice_api_fiat_exchange
             case ToolType.api_crypto_exchange:
-                return self.__di.invoker.tool_choice_api_crypto_exchange
+                return self.__di.context.initiator.tool_choice_api_crypto_exchange
             case ToolType.api_stock_quote:
-                return self.__di.invoker.tool_choice_api_stock_quote
+                return self.__di.context.initiator.tool_choice_api_stock_quote
             case ToolType.api_twitter:
-                return self.__di.invoker.tool_choice_api_twitter
+                return self.__di.context.initiator.tool_choice_api_twitter
         log.w(f"Unknown purpose '{purpose.value}'")
         return None
 

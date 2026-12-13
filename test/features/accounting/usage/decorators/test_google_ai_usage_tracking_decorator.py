@@ -29,7 +29,7 @@ class GoogleAIUsageTrackingDecoratorTest(TestCase):
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
         self.user = self.di.user_repo.save(stubs.domain.user())
-        self.di.inject_invoker(self.user)
+        self.di = self.di.with_context(initiator = self.user)
         self.tool = stubs.domain.configured_tool(
             definition = stubs.domain.external_tool(id = NANO_BANANA_2_LITE.id),
             purpose = ToolType.images_gen,

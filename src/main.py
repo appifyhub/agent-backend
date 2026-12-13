@@ -15,10 +15,10 @@ import uvicorn
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import SecretStr
+from sqlalchemy.orm import Session
 from starlette.requests import Request as StarletteRequest
 from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 
-from api.attachments_controller import AttachmentsController
 from api.auth import (
     CliTokenClaims,
     get_chat_type_from_jwt,
@@ -53,23 +53,25 @@ from api.model.user_settings_response import UserSettingsResponse
 from db.model.chat_config import ChatConfigDB
 from db.sql import get_session, initialize_db
 from di.di import DI
+from di.execution_context import AuthContext, AuthType, InteractionClient, InteractionContext, InteractionType
 from features.accounting.purchases.purchase_aggregates import PurchaseAggregates
 from features.accounting.purchases.purchase_record import PurchaseRecord
 from features.accounting.usage.usage_aggregates import UsageAggregates
 from features.accounting.usage.usage_record import UsageRecord
 from features.announcements.release_summary_responder import respond_with_summary
 from features.chat.telegram.model.update import Update as TelegramUpdate
-from features.chat.telegram.telegram_update_responder import respond_to_update
+from features.chat.telegram.telegram_update_responder import respond_to_update as respond_to_telegram_update
 from features.chat.whatsapp.model.update import Update as WhatsAppUpdate
 from features.chat.whatsapp.whatsapp_update_responder import respond_to_update as respond_to_whatsapp_update
 from features.connect.connect_key_resolver import require_user_by_connect_key
 from features.currencies.asset_alert_responder import respond_with_asset_alerts
-from features.integrations.integrations import resolve_agent_user
+from features.integrations.integration_config import BACKGROUND_AGENT
+from features.users.user import User
 from util import log
 from util.config import Config, config
 from util.error_codes import INVALID_CHAT_TYPE_TOKEN, UNEXPECTED_ERROR
 from util.errors import ServiceError, ValidationError
-from util.functions import parse_gumroad_form
+from util.functions import parse_gumroad_form, parse_user_id
 
 
 # noinspection PyUnusedLocal
@@ -135,7 +137,8 @@ async def telegram_chat_update(
     offloader: BackgroundTasks,
     _ = Depends(verify_telegram_auth_key),
 ) -> dict:
-    offloader.add_task(respond_to_update, update)
+    auth = AuthContext(kind = AuthType.telegram_secret) if config.telegram_must_auth else None
+    offloader.add_task(respond_to_telegram_update, update, auth)
     return {"status": "ok"}
 
 
@@ -160,7 +163,8 @@ async def whatsapp_chat_update(
     update_dict = await request.json()
     update = WhatsAppUpdate.model_validate(update_dict)
     log.d(f"Received WhatsApp update: {update}")
-    offloader.add_task(respond_to_whatsapp_update, update)
+    auth = AuthContext(kind = AuthType.whatsapp_signature) if config.whatsapp_must_auth else None
+    offloader.add_task(respond_to_whatsapp_update, update, auth)
     return {"status": "ok"}
 
 
@@ -174,7 +178,8 @@ async def gumroad_ping(
     form_data = await request.form()
     form_dict = parse_gumroad_form(dict(form_data))  # type: ignore
     payload = GumroadPingPayload.model_validate(form_dict)
-    DI(db).gumroad_controller.handle_ping(payload)
+    di = __create_integration_di(db, AuthType.static_api_key if config.gumroad_must_auth else None)
+    di.gumroad_controller.handle_ping(payload)
     return {"status": "OK"}
 
 
@@ -183,9 +188,7 @@ def notify_of_asset_alerts(
     db = Depends(get_session),
     _ = Depends(verify_api_key),
 ) -> dict:
-    agent_user = resolve_agent_user(ChatConfigDB.ChatType.background)
-    assert agent_user.id is not None
-    di = DI(db, agent_user.id.hex)
+    di = __create_integration_di(db, AuthType.static_api_key)
     return respond_with_asset_alerts(di)
 
 
@@ -195,9 +198,7 @@ def notify_of_release(
     db = Depends(get_session),
     _ = Depends(verify_api_key),
 ) -> dict:
-    agent_user = resolve_agent_user(ChatConfigDB.ChatType.background)
-    assert agent_user.id is not None
-    di = DI(db, agent_user.id.hex)
+    di = __create_integration_di(db, AuthType.static_api_key)
     return respond_with_summary(payload, di)
 
 
@@ -206,7 +207,8 @@ def cleanup(
     db = Depends(get_session),
     _ = Depends(verify_api_key),
 ) -> dict:
-    result = DI(db).cleanup_service.run()
+    di = __create_integration_di(db, AuthType.static_api_key)
+    result = di.cleanup_service.run()
     result_map = dataclasses.asdict(result)
     log.i("Responding to cleanup request", result_map)
     return result_map
@@ -218,8 +220,9 @@ def get_private_attachment(
     db = Depends(get_session),
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> StreamingResponse:
-    invoker_id_hex = get_user_id_from_jwt(token)
-    return AttachmentsController(DI(db, invoker_id_hex)).stream_private_attachment(attachment_id)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    di = __create_web_di(db, initiator_id_hex)
+    return di.attachments_controller.stream_private_attachment(attachment_id)
 
 
 @app.get("/attachments/public/{token}")
@@ -228,8 +231,15 @@ def get_public_attachment(
     db = Depends(get_session),
 ) -> StreamingResponse:
     token_claims = verify_public_attachment_token(token)  # it's not header auth, so we can't use Depends here
-    invoker_id_hex = token_claims.issuer_user_id
-    return AttachmentsController(DI(db, invoker_id_hex)).stream_public_attachment(token_claims)
+    di = DI(
+        db = db,
+        initiator_id = token_claims.issuer_user_id,
+        context = InteractionContext(
+            mode = InteractionType.direct, client = InteractionClient.web,
+            auth = AuthContext(kind = AuthType.public_attachment),
+        ),
+    )
+    return di.attachments_controller.stream_public_attachment(token_claims)
 
 
 @app.get("/settings/user/{user_id}")
@@ -239,10 +249,10 @@ def get_user_settings(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> UserSettingsResponse:
     log.d(f"Fetching user settings for '{user_id}'")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
-    return di.settings_controller.fetch_user_settings(user_id)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id)
+    return di.settings_controller.fetch_user_settings(di.target.user)
 
 
 @app.patch("/settings/user/{user_id_hex}")
@@ -253,10 +263,10 @@ def save_user_settings(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> dict:
     log.d(f"Saving user settings for user '{user_id_hex}'")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
-    di.settings_controller.save_user_settings(user_id_hex, payload)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id_hex)
+    di.settings_controller.save_user_settings(di.target.user, payload)
     return {"status": "OK"}
 
 
@@ -265,9 +275,9 @@ def get_chats(
     db = Depends(get_session),
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> list[ChatSettingsResponse]:
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex)
     return di.settings_controller.fetch_all_chat_settings()
 
 
@@ -278,10 +288,10 @@ def get_chat_settings(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> ChatSettingsResponse:
     log.d(f"Fetching chat settings for chat '{chat_id}'")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
-    return di.settings_controller.fetch_chat_settings(chat_id)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex, target_chat_id = chat_id)
+    return di.settings_controller.fetch_chat_settings(di.target.chat)
 
 
 @app.patch("/settings/chats/{chat_id}")
@@ -292,10 +302,10 @@ def save_chat_settings(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> dict:
     log.d(f"Saving chat settings for chat '{chat_id}'")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
-    di.settings_controller.save_chat_settings(chat_id, payload)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex, target_chat_id = chat_id)
+    di.settings_controller.save_chat_settings(di.target.chat, payload)
     return {"status": "OK"}
 
 
@@ -306,10 +316,10 @@ def get_tools(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> ExternalToolsResponse:
     log.d(f"Fetching tools for {user_id}")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
-    return di.settings_controller.fetch_external_tools(user_id)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id)
+    return di.settings_controller.fetch_external_tools(di.target.user)
 
 
 @app.get("/settings/user/{user_id}/products")
@@ -319,10 +329,10 @@ def get_products(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> ProductsResponse:
     log.d(f"Fetching products for {user_id}")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
-    return di.settings_controller.fetch_products(user_id)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id)
+    return di.settings_controller.fetch_products(di.target.user)
 
 
 @app.get("/user/{user_id}/sponsorships")
@@ -332,10 +342,10 @@ def get_sponsorships(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> dict:
     log.d(f"Fetching sponsorships for {user_id}")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
-    return di.sponsorships_controller.fetch_sponsorships(user_id)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id)
+    return di.sponsorships_controller.fetch_sponsorships(di.target.user)
 
 
 @app.post("/user/{user_id}/sponsorships")
@@ -346,9 +356,9 @@ def sponsor_user(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> dict:
     log.d(f"Sponsoring user from {user_id}")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex)
     return di.sponsorships_controller.sponsor_user(user_id, payload)
 
 
@@ -361,9 +371,9 @@ def unsponsor_user(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> dict:
     log.d(f"Unsponsoring user from {user_id}")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex)
     di.sponsorships_controller.unsponsor_user(user_id, platform, platform_handle)
     return {"status": "OK"}
 
@@ -375,10 +385,10 @@ def unsponsor_self(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> dict:
     log.d(f"User {user_id} is unsponsoring themselves")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
-    di.sponsorships_controller.unsponsor_self(user_id)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id)
+    di.sponsorships_controller.unsponsor_self(di.target.user)
     return {"status": "OK"}
 
 
@@ -390,9 +400,9 @@ def transfer_credits(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> dict:
     log.d(f"Transferring credits from {user_id}")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex)
     di.transfers_controller.transfer_credits(user_id, payload)
     return {"status": "OK"}
 
@@ -414,13 +424,13 @@ def get_usage_records(
     db = Depends(get_session),
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> list[UsageRecord]:
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
     start_date_obj = datetime.fromisoformat(start_date) if start_date else None
     end_date_obj = datetime.fromisoformat(end_date) if end_date else None
-    di = DI(db, invoker_id_hex)
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id)
     return di.usage_controller.fetch_usage_records(
-        user_id_hex = user_id,
+        user = di.target.user,
         skip = skip,
         limit = limit,
         start_date = start_date_obj,
@@ -450,13 +460,13 @@ def get_usage_stats(
     db = Depends(get_session),
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> UsageAggregates:
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
     start_date_obj = datetime.fromisoformat(start_date) if start_date else None
     end_date_obj = datetime.fromisoformat(end_date) if end_date else None
-    di = DI(db, invoker_id_hex)
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id)
     return di.usage_controller.fetch_usage_aggregates(
-        user_id_hex = user_id,
+        user = di.target.user,
         start_date = start_date_obj,
         end_date = end_date_obj,
         exclude_self = exclude_self,
@@ -480,13 +490,13 @@ def get_purchase_records(
     db = Depends(get_session),
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> list[PurchaseRecord]:
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
     start_date_obj = datetime.fromisoformat(start_date) if start_date else None
     end_date_obj = datetime.fromisoformat(end_date) if end_date else None
-    di = DI(db, invoker_id_hex)
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id)
     return di.purchases_controller.fetch_purchase_records(
-        user_id_hex = user_id,
+        user = di.target.user,
         skip = skip,
         limit = limit,
         start_date = start_date_obj,
@@ -504,13 +514,13 @@ def get_purchase_stats(
     db = Depends(get_session),
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> PurchaseAggregates:
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
     start_date_obj = datetime.fromisoformat(start_date) if start_date else None
     end_date_obj = datetime.fromisoformat(end_date) if end_date else None
-    di = DI(db, invoker_id_hex)
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id)
     return di.purchases_controller.fetch_purchase_aggregates(
-        user_id_hex = user_id,
+        user = di.target.user,
         start_date = start_date_obj,
         end_date = end_date_obj,
         product_id = product_id,
@@ -524,11 +534,11 @@ def bind_purchase_license_key(
     db = Depends(get_session),
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> PurchaseRecord:
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id)
     return di.purchases_controller.bind_license_key(
-        user_id_hex = user_id,
+        user = di.target.user,
         license_key = payload.license_key,
     )
 
@@ -540,10 +550,10 @@ def get_connect_key(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> ConnectKeyResponse:
     log.d(f"Fetching connect key for user '{user_id_hex}'")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
-    return di.profile_connect_controller.get_connect_key(user_id_hex)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id_hex)
+    return di.profile_connect_controller.get_connect_key(di.target.user)
 
 
 @app.post("/user/{user_id_hex}/regenerate-connect-key")
@@ -553,10 +563,10 @@ def regenerate_connect_key(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> ConnectKeyResponse:
     log.d(f"Regenerating connect key for user '{user_id_hex}'")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
-    return di.profile_connect_controller.regenerate_connect_key(user_id_hex)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id_hex)
+    return di.profile_connect_controller.regenerate_connect_key(di.target.user)
 
 
 @app.post("/user/{user_id_hex}/connect-key/{connect_key}/merge")
@@ -567,19 +577,20 @@ def connect_profiles(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> SettingsLinkResponse:
     log.d(f"Executing profile connect for user '{user_id_hex}' with key '{connect_key}'")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
     chat_type_str = get_chat_type_from_jwt(token)
     chat_type = ChatConfigDB.ChatType.lookup(chat_type_str)
     if not chat_type:
         raise ValidationError(f"Invalid chat type in the access token: {chat_type_str}", INVALID_CHAT_TYPE_TOKEN)
+    di = __create_web_di(db, initiator_id_hex)
     return di.profile_connect_controller.connect_profiles(user_id_hex, connect_key, chat_type)
 
 
 @app.get("/cli/status")
 def cli_status(db = Depends(get_session)) -> CliStatusResponse:
-    return DI(db).cli_controller.status()
+    di = __create_cli_di(db = db)
+    return di.cli_controller.status()
 
 
 @app.post("/cli/connect")
@@ -588,9 +599,11 @@ def cli_connect(
     db = Depends(get_session),
 ) -> CliConnectResponse:
     log.d("Connecting a CLI")
-    owner = require_user_by_connect_key(payload.connect_key, db)
-    di = DI(db, owner.id.hex)
-    di.inject_invoker(owner)
+    initiator = require_user_by_connect_key(payload.connect_key, __create_cli_di(db = db))
+    di = __create_cli_di(
+        db = db, initiator = initiator,
+        auth = AuthContext(kind = AuthType.connect_key, user_id = initiator.id),
+    )
     return di.cli_controller.connect(payload)
 
 
@@ -600,8 +613,9 @@ def cli_chats(
     claims: CliTokenClaims = Depends(verify_cli_jwt_credentials),
 ) -> list[CliChatResponse]:
     log.d("Listing chats for a CLI")
-    di = DI(db, claims.user_id)
-    di.cli_controller.require_valid_cli_token(claims)
+    di = __create_cli_di(db = db, claims = claims)
+    initiator = di.cli_controller.require_valid_cli_token()
+    di = di.with_context(initiator = initiator)
     return di.cli_controller.list_chats()
 
 
@@ -613,8 +627,8 @@ async def cli_notify_user(
 ) -> CliNotifyResponse:
     log.d(f"Notifying user '{user_id_hex}' from a CLI")
     # the controller opens and closes each DB session on its worker thread, outside upload streaming
-    di = DI(invoker_id = claims.user_id)
-    return await di.cli_controller.handle_notify_user(request, claims, user_id_hex)
+    di = __create_cli_di(claims = claims)
+    return await di.cli_controller.handle_notify_user(request, user_id_hex)
 
 
 @app.post("/cli/notify/chat/{chat_id}")
@@ -625,8 +639,8 @@ async def cli_notify_chat(
 ) -> CliNotifyResponse:
     log.d(f"Notifying chat '{chat_id}' from a CLI")
     # the controller opens and closes each DB session on its worker thread, outside upload streaming
-    di = DI(invoker_id = claims.user_id)
-    return await di.cli_controller.handle_notify_chat(request, claims, chat_id)
+    di = __create_cli_di(claims = claims)
+    return await di.cli_controller.handle_notify_chat(request, chat_id)
 
 
 @app.delete("/cli/user/{user_id_hex}/devices")
@@ -636,9 +650,10 @@ def revoke_cli_tokens_from_cli(
     claims: CliTokenClaims = Depends(verify_cli_jwt_credentials),
 ) -> dict[str, str]:
     log.d(f"Revoking all CLI access for user '{user_id_hex}'")
-    di = DI(db, claims.user_id)
-    di.cli_controller.require_valid_cli_token(claims)
-    di.cli_controller.revoke_all(user_id_hex)
+    di = __create_cli_di(db = db, claims = claims)
+    initiator = di.cli_controller.require_valid_cli_token()
+    di = di.with_context(initiator = initiator).with_target(user = parse_user_id(user_id_hex))
+    di.cli_controller.revoke_all(di.target.user)
     return {"status": "OK"}
 
 
@@ -649,11 +664,48 @@ def revoke_cli_tokens_from_web(
     token: dict[str, Any] = Depends(verify_web_jwt_credentials),
 ) -> dict[str, str]:
     log.d(f"Revoking CLI tokens for user '{user_id_hex}'")
-    invoker_id_hex = get_user_id_from_jwt(token)
-    log.d(f"  Invoker ID: {invoker_id_hex}")
-    di = DI(db, invoker_id_hex)
-    di.cli_controller.revoke_all(user_id_hex)
+    initiator_id_hex = get_user_id_from_jwt(token)
+    log.d(f"  Initiator ID: {initiator_id_hex}")
+    di = __create_web_di(db, initiator_id_hex, target_user_id = user_id_hex)
+    di.cli_controller.revoke_all(di.target.user)
     return {"status": "OK"}
+
+
+def __create_integration_di(db: Session, auth_type: AuthType | None) -> DI:
+    assert BACKGROUND_AGENT.id is not None
+    return DI(
+        db = db,
+        initiator_id = BACKGROUND_AGENT.id.hex,
+        context = InteractionContext(
+            mode = InteractionType.direct, client = InteractionClient.integration,
+            auth = AuthContext(kind = auth_type) if auth_type is not None else None,
+        ),
+    )
+
+
+def __create_web_di(db: Session, initiator_id_hex: str, target_user_id: str | None = None, target_chat_id: str | None = None) -> DI:  # ruff: ignore[line-too-long]
+    return DI(
+        db = db,
+        initiator_id = initiator_id_hex,
+        context = InteractionContext(
+            mode = InteractionType.direct, client = InteractionClient.web,
+            auth = AuthContext(kind = AuthType.web_jwt, user_id = UUID(initiator_id_hex)),
+        ),
+        target_user_id = target_user_id,
+        target_chat_id = target_chat_id,
+    )
+
+
+def __create_cli_di(db: Session | None = None, initiator: User | None = None, claims: CliTokenClaims | None = None, auth: AuthContext | None = None) -> DI:  # ruff: ignore[line-too-long]
+    if auth is None and claims is not None:
+        auth = AuthContext(
+            kind = AuthType.cli_jwt, user_id = UUID(claims.user_id),
+            cli_generation = claims.generation, cli_hostname = claims.hostname,
+        )
+    return DI(
+        db = db,
+        context = InteractionContext(mode = InteractionType.direct, client = InteractionClient.cli, initiator = initiator, auth = auth),  # ruff: ignore[line-too-long]
+    )
 
 
 # The main runner
