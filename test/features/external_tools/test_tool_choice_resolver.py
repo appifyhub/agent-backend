@@ -49,6 +49,22 @@ class ToolChoiceResolverTest(TestCase):
         for tool in tools:
             self.assertIn(ToolType.chat, tool.types)
 
+    def test_astra_replacement_is_selectable_for_each_supported_purpose(self):
+        self.assertIsNone(ToolChoiceResolver.find_tool_by_id("gpt-6.2-astra"))
+        for purpose in (ToolType.chat, ToolType.reasoning, ToolType.copywriting, ToolType.vision):
+            with self.subTest(purpose = purpose):
+                tools = ToolChoiceResolver.get_prioritized_tools(purpose, user_choice_tool = "gpt-6.3-astra")
+                self.assertEqual(tools[0].id, "gpt-6.3-astra")
+
+    def test_replicate_nano_banana_3_is_selectable_alongside_existing_models(self):
+        tools = ToolChoiceResolver.get_prioritized_tools(ToolType.images_gen, user_choice_tool = "google/nano-banana-3")
+
+        self.assertEqual(tools[0].id, "google/nano-banana-3")
+        self.assertEqual(tools[0].provider.id, "replicate")
+        ids = {tool.id for tool in tools}
+        self.assertIn("google/nano-banana-2.1", ids)
+        self.assertIn("google/nano-banana-pro", ids)
+
     def test_get_prioritized_tools_only_user_choice(self):
         tools = ToolChoiceResolver.get_prioritized_tools(
             ToolType.chat,

@@ -19,8 +19,8 @@ from features.external_tools.external_tool_library import (
     GEMINI_4_HYDROGEN,
     GEMINI_4_NEON,
     GPT_6_1_TERRA,
-    GPT_6_2_ASTRA,
     GPT_6_2_SOL,
+    GPT_6_3_ASTRA,
     GPT_6_LUNA,
     SONAR,
 )
@@ -46,7 +46,7 @@ NO_TEMPERATURE_MODELS = {
     GEMINI_4_HYDROGEN.id,
     GEMINI_4_NEON.id,
     GPT_6_2_SOL.id,
-    GPT_6_2_ASTRA.id,
+    GPT_6_3_ASTRA.id,
     SONAR.id,
 }
 
@@ -57,7 +57,7 @@ NO_REASONING_MODELS = {
 
 LOW_REASONING_MODELS = {
     GPT_6_2_SOL.id,
-    GPT_6_2_ASTRA.id,
+    GPT_6_3_ASTRA.id,
 }
 
 
