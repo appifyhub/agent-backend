@@ -78,8 +78,10 @@ class ReplicateUsageTrackingDecoratorTest(TestCase):
 
     def test_nano_banana_3_preflights_and_charges_by_output_resolution_only(self):
         tool = replace(self.tool, definition = IMAGE_GOOGLE_NANO_BANANA_3)
-        for size, price in (("1K", 3.36), ("2K", 5.04), ("4K", 11.34)):
+        rates = tool.definition.cost_estimate
+        for size, price in (("1K", rates.output_image_1k), ("2K", rates.output_image_2k), ("4K", rates.output_image_4k)):
             with self.subTest(size = size):
+                self.assertIsNotNone(price)
                 client = self.di.replicate_client(tool, input_image_sizes = ["2K"], output_image_sizes = [size])
                 total = price + config.usage_maintenance_fee_credits
                 self.di.user_repo.save(replace(self.user, credit_balance = total - 0.01))
