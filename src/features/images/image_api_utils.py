@@ -4,6 +4,7 @@ from features.external_tools.external_tool import ExternalTool
 from features.external_tools.external_tool_library import (
     IMAGE_FLUX_3,
     IMAGE_GOOGLE_NANO_BANANA_2_1,
+    IMAGE_GOOGLE_NANO_BANANA_3,
     IMAGE_GOOGLE_NANO_BANANA_PRO,
     IMAGE_GPT_IMAGE_2_6_FLARE,
     IMAGE_GPT_IMAGE_2_6_SUNBURST,
@@ -44,6 +45,9 @@ ALLOWED_REPLICATE_PARAMS: dict[str, set[str]] = {
     IMAGE_GOOGLE_NANO_BANANA_2_1.id: {
         "prompt", "image_input", "aspect_ratio", "resolution",
         "google_search", "image_search", "output_format",
+    },
+    IMAGE_GOOGLE_NANO_BANANA_3.id: {
+        "prompt", "image_input", "aspect_ratio", "resolution", "output_format",
     },
     IMAGE_GOOGLE_NANO_BANANA_PRO.id: {
         "prompt", "image_input", "aspect_ratio", "resolution",
@@ -148,6 +152,10 @@ def map_to_model_parameters(
         return replace(unified_params, resolution = convert_size_to_k(unified_params.size))
     elif tool == IMAGE_GOOGLE_NANO_BANANA_2_1:
         return replace(unified_params, resolution = convert_size_to_k(unified_params.size))
+    elif tool == IMAGE_GOOGLE_NANO_BANANA_3:
+        normalized_size = convert_size_to_k(unified_params.size)
+        clamped_size = normalized_size if normalized_size in {"1K", "2K", "4K"} else "2K"
+        return replace(unified_params, size = clamped_size, resolution = clamped_size)
     elif tool == IMAGE_SEEDREAM_4_5:
         normalized_size = convert_size_to_k(unified_params.size)
         clamped_size = "2K" if normalized_size == "1K" else normalized_size

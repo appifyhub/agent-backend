@@ -3,6 +3,7 @@ import unittest
 from features.external_tools.external_tool_library import (
     IMAGE_FLUX_3,
     IMAGE_GOOGLE_NANO_BANANA_2_1,
+    IMAGE_GOOGLE_NANO_BANANA_3,
     IMAGE_GPT_IMAGE_2_6_FLARE,
     IMAGE_GROK_IMAGINE_2,
     IMAGE_SEEDREAM_4_5,
@@ -127,6 +128,16 @@ class ImageApiUtilsTest(unittest.TestCase):
                     "image_search": False,
                 },
             ),
+            (
+                IMAGE_GOOGLE_NANO_BANANA_3,
+                {
+                    "prompt": "test prompt",
+                    "image_input": input_urls,
+                    "aspect_ratio": "match_input_image",
+                    "resolution": "4K",
+                    "output_format": "png",
+                },
+            ),
         )
 
         for tool, expected in cases:
@@ -142,11 +153,37 @@ class ImageApiUtilsTest(unittest.TestCase):
 
                 self.assertEqual(result, expected)
 
+    def test_nano_banana_3_prompt_only_uses_generation_defaults(self):
+        tool = IMAGE_GOOGLE_NANO_BANANA_3
+        parameters = image_api_utils.map_to_model_parameters(tool, prompt = "a tree")
+
+        self.assertEqual(image_api_utils.filter_replicate_params(tool, parameters), {
+            "prompt": "a tree",
+            "aspect_ratio": "2:3",
+            "resolution": "2K",
+            "output_format": "png",
+        })
+
+    def test_nano_banana_3_explicit_ratio_and_size_apply_with_or_without_references(self):
+        tool = IMAGE_GOOGLE_NANO_BANANA_3
+        for urls in (None, ["https://example.com/image.png"]):
+            with self.subTest(urls = urls):
+                parameters = image_api_utils.map_to_model_parameters(
+                    tool, prompt = "a tree", aspect_ratio = "1:1", output_size = "1 MP", input_urls = urls,
+                )
+                result = image_api_utils.filter_replicate_params(tool, parameters)
+
+                self.assertEqual(result["aspect_ratio"], "1:1")
+                self.assertEqual(result["resolution"], "1K")
+                self.assertEqual(parameters.size, result["resolution"])
+                self.assertEqual(result.get("image_input"), urls)
+
     def test_models_clamp_output_to_supported_resolution(self):
         cases = (
             (NANO_BANANA_2_LITE, "4K", "1K", None),
             (IMAGE_GROK_IMAGINE_2, "4K", "2K", "2k"),
             (IMAGE_FLUX_3, "1.5K", "2K", "2k"),
+            (IMAGE_GOOGLE_NANO_BANANA_3, "8K", "2K", "2K"),
         )
 
         for tool, requested_size, expected_size, expected_resolution in cases:

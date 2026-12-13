@@ -14,9 +14,12 @@ from util.config import config
 class UsageTrackingService:
 
     __di: DI
+    __chat_id: UUID | None
 
     def __init__(self, di: DI):
         self.__di = di
+        chat = di.context.origin or di.target.chat
+        self.__chat_id = chat.chat_id if chat else None
 
     def track_text_model(
         self,
@@ -45,11 +48,11 @@ class UsageTrackingService:
         total_cost_credits: float = model_cost_credits + api_cost_credits + remote_runtime_cost_credits + maintenance_fee_credits
 
         record = UsageRecord(
-            user_id = self.__di.invoker.id,
+            user_id = self.__di.context.initiator.id,
             payer_id = payer_id,
             uses_credits = uses_credits,
             is_failed = is_failed,
-            chat_id = self.__di.invoker_chat.chat_id if self.__di.invoker_chat else None,
+            chat_id = self.__chat_id,
             tool = tool,
             tool_purpose = tool_purpose,
             timestamp = datetime.now(timezone.utc),
@@ -98,11 +101,11 @@ class UsageTrackingService:
         total_cost_credits: float = model_cost_credits + api_cost_credits + remote_runtime_cost_credits + maintenance_fee_credits
 
         record = UsageRecord(
-            user_id = self.__di.invoker.id,
+            user_id = self.__di.context.initiator.id,
             payer_id = payer_id,
             uses_credits = uses_credits,
             is_failed = is_failed,
-            chat_id = self.__di.invoker_chat.chat_id if self.__di.invoker_chat else None,
+            chat_id = self.__chat_id,
             tool = tool,
             tool_purpose = tool_purpose,
             timestamp = datetime.now(timezone.utc),
@@ -142,11 +145,11 @@ class UsageTrackingService:
         total_cost_credits: float = model_cost_credits + api_cost_credits + remote_runtime_cost_credits + maintenance_fee_credits
 
         record = UsageRecord(
-            user_id = self.__di.invoker.id,
+            user_id = self.__di.context.initiator.id,
             payer_id = payer_id,
             uses_credits = uses_credits,
             is_failed = is_failed,
-            chat_id = self.__di.invoker_chat.chat_id if self.__di.invoker_chat else None,
+            chat_id = self.__chat_id,
             tool = tool,
             tool_purpose = tool_purpose,
             timestamp = datetime.now(timezone.utc),
@@ -177,11 +180,11 @@ class UsageTrackingService:
         records: list[UsageRecord] = []
         for _ in range(max(query_count, 0)):
             record = UsageRecord(
-                user_id = self.__di.invoker.id,
+                user_id = self.__di.context.initiator.id,
                 payer_id = payer_id,
                 uses_credits = uses_credits,
                 is_failed = is_failed,
-                chat_id = self.__di.invoker_chat.chat_id if self.__di.invoker_chat else None,
+                chat_id = self.__chat_id,
                 tool = tool,
                 tool_purpose = tool_purpose,
                 timestamp = datetime.now(timezone.utc),
@@ -213,11 +216,11 @@ class UsageTrackingService:
         total_cost_credits: float = provider_cost_credits + maintenance_fee_credits
 
         record = UsageRecord(
-            user_id = self.__di.invoker.id,
+            user_id = self.__di.context.initiator.id,
             payer_id = payer_id,
             uses_credits = uses_credits,
             is_failed = is_failed,
-            chat_id = self.__di.invoker_chat.chat_id if self.__di.invoker_chat else None,
+            chat_id = self.__chat_id,
             tool = tool,
             tool_purpose = tool_purpose,
             timestamp = datetime.now(timezone.utc),
@@ -249,11 +252,11 @@ class UsageTrackingService:
         total_cost_credits: float = api_call_cost + remote_runtime_cost_credits + maintenance_fee_credits
 
         record = UsageRecord(
-            user_id = self.__di.invoker.id,
+            user_id = self.__di.context.initiator.id,
             payer_id = payer_id,
             uses_credits = uses_credits,
             is_failed = is_failed,
-            chat_id = self.__di.invoker_chat.chat_id if self.__di.invoker_chat else None,
+            chat_id = self.__chat_id,
             tool = tool,
             tool_purpose = tool_purpose,
             timestamp = datetime.now(timezone.utc),
@@ -268,9 +271,9 @@ class UsageTrackingService:
         return self.__di.usage_record_repo.create(record)
 
     def __build_participant_details(self, payer_id: UUID) -> ParticipantDetails:
-        invoker_info = user_to_participant(self.__di.invoker)
-        if payer_id == self.__di.invoker.id:
-            return ParticipantDetails(payer = invoker_info, owner = invoker_info)
+        owner_info = user_to_participant(self.__di.context.initiator)
+        if payer_id == self.__di.context.initiator.id:
+            return ParticipantDetails(payer = owner_info, owner = owner_info)
         payer = self.__di.user_repo.get(payer_id)
         if payer is None:
             payer_info = ParticipantInfo(user_id = payer_id, full_name = None, platform = None, handle = None)
@@ -278,7 +281,7 @@ class UsageTrackingService:
             payer_info = user_to_participant(payer)
         return ParticipantDetails(
             payer = payer_info,
-            owner = user_to_participant(self.__di.invoker),
+            owner = owner_info,
         )
 
     def __calculate_llm_cost(

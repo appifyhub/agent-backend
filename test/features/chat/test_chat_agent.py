@@ -24,14 +24,13 @@ from features.external_tools.external_tool_library import GPT_6_2_SOL
 from features.integrations.integrations import resolve_agent_user
 from features.users.user_repo import UserRepository
 from util.config import config
-from util.error_codes import INSUFFICIENT_CREDITS
+from util.error_codes import INSUFFICIENT_CREDITS, NOT_CHAT_MEMBER
 from util.errors import AuthorizationError, ValidationError
 
 
 class ChatAgentTest(TestCase):
 
     di: DI
-    agent: ChatAgent
     tool: ConfiguredTool | None
     cutoff_sent_at: datetime
     members: ChatMembershipService
@@ -52,19 +51,17 @@ class ChatAgentTest(TestCase):
         self.users = self.di.user_repo
         self.members = self.di.chat_membership_service
         user = domain.user(telegram_chat_id = "test_chat_id", is_invited_to_start = False)
-        chat = domain.chat_config(is_private = False, reply_chance_percent = 100)
-        self.di.inject_invoker(user)
-        self.di.inject_invoker_chat(self.di.chat_config_repo.save(chat))
+        chat = self.di.chat_config_repo.save(domain.chat_config(is_private = False, reply_chance_percent = 100))
         self.di.chat_config_repo.save(domain.chat_config(chat_id = uuid4(), external_id = "test_chat_id"))
         self.users.save(user)
         self.members.save(domain.chat_membership(user_id = user.id, chat_id = chat.chat_id, max_output_tokens = 500))
+        self.di = self.di.with_context(initiator = user, origin = chat).with_target(chat = chat)
         self.messages.save(domain.chat_message(
             message_id = "msg_123",
             sent_at = self.cutoff_sent_at,
             text = "Test message",
             ingestion_order = 7,
         ))
-        self.agent = self.__create_agent()
 
     def __create_agent(self, trigger_text: str = "Test message", explicitly_addressed: bool = False) -> ChatAgent:
         return self.di.chat_agent(
@@ -76,11 +73,13 @@ class ChatAgentTest(TestCase):
             explicitly_addressed = explicitly_addressed,
         )
 
-    def test_init_rejects_invoker_without_membership(self):
-        self.di.inject_invoker(domain.user(id = UUID(int = 99)))
+    def test_init_rejects_initiator_without_membership(self):
+        self.di = self.di.with_context(initiator = domain.user(id = UUID(int = 99)))
 
-        with self.assertRaises(AuthorizationError):
+        with self.assertRaises(AuthorizationError) as context:
             self.__create_agent()
+
+        self.assertEqual(context.exception.error_code, NOT_CHAT_MEMBER)
 
     def test_process_commands_no_api_key(self):
         self.tool = None
@@ -109,19 +108,18 @@ class ChatAgentTest(TestCase):
         self.assertEqual(self.model.prompts, [])
 
     def test_should_reply_private_chat(self):
-        self.di.invoker_chat.is_private = True
-        self.di.invoker_chat.reply_chance_percent = 0
+        self.di = self.di.with_context(origin = replace(self.di.context.origin, is_private = True, reply_chance_percent = 0))
 
-        self.assertTrue(self.agent.should_reply())
+        self.assertTrue(self.__create_agent().should_reply())
 
     def test_should_reply_explicitly_addressed(self):
-        self.di.invoker_chat.reply_chance_percent = 0
+        self.di = self.di.with_context(origin = replace(self.di.context.origin, reply_chance_percent = 0))
         agent = self.__create_agent(explicitly_addressed = True)
 
         self.assertTrue(agent.should_reply())
 
     def test_should_not_reply_when_bot_mention_is_only_quoted(self):
-        self.di.invoker_chat.reply_chance_percent = 0
+        self.di = self.di.with_context(origin = replace(self.di.context.origin, reply_chance_percent = 0))
         username = resolve_agent_user(ChatConfigDB.ChatType.telegram).telegram_username
         for quote_prefix in (">>", ">>>>"):
             with self.subTest(quote_prefix = quote_prefix):
@@ -130,18 +128,19 @@ class ChatAgentTest(TestCase):
                 self.assertFalse(agent.should_reply())
 
     def test_should_reply_with_aggregated_addressing_after_quote(self):
-        self.di.invoker_chat.reply_chance_percent = 0
+        self.di = self.di.with_context(origin = replace(self.di.context.origin, reply_chance_percent = 0))
         agent = self.__create_agent(trigger_text = ">> Quoted message\n\nHello", explicitly_addressed = True)
 
         self.assertTrue(agent.should_reply())
 
     def test_should_reply_random_chance(self):
-        self.di.invoker_chat.reply_chance_percent = 50
+        self.di = self.di.with_context(origin = replace(self.di.context.origin, reply_chance_percent = 50))
+        agent = self.__create_agent()
         # random sampling is a system dependency, not an application decision
         with patch("random.randint", return_value = 25):
-            self.assertTrue(self.agent.should_reply())
+            self.assertTrue(agent.should_reply())
         with patch("random.randint", return_value = 75):
-            self.assertFalse(self.agent.should_reply())
+            self.assertFalse(agent.should_reply())
 
     def test_is_dispatchable_rejects_empty_message(self):
         agent = self.__create_agent(trigger_text = " ")
@@ -150,34 +149,36 @@ class ChatAgentTest(TestCase):
         self.assertEqual(self.model.prompts, [])
 
     def test_should_not_reply_zero_chance(self):
-        self.di.invoker_chat.reply_chance_percent = 0
+        self.di = self.di.with_context(origin = replace(self.di.context.origin, reply_chance_percent = 0))
 
-        self.assertFalse(self.agent.should_reply())
+        self.assertFalse(self.__create_agent().should_reply())
 
     def test_should_reply_100_chance(self):
-        self.assertTrue(self.agent.should_reply())
+        self.assertTrue(self.__create_agent().should_reply())
 
     def test_should_reply_group_chat(self):
-        self.di.invoker_chat.title = "Group Chat"
+        self.di = self.di.with_context(origin = replace(self.di.context.origin, title = "Group Chat"))
 
-        self.assertTrue(self.agent.should_reply())
+        self.assertTrue(self.__create_agent().should_reply())
 
     def test_is_dispatchable_rejects_self_authored(self):
-        self.di.invoker.telegram_username = resolve_agent_user(ChatConfigDB.ChatType.telegram).telegram_username
+        username = resolve_agent_user(ChatConfigDB.ChatType.telegram).telegram_username
+        self.di = self.di.with_context(initiator = replace(self.di.context.initiator, telegram_username = username))
+        self.di = self.di.with_target(chat = domain.chat_config(chat_id = uuid4(), chat_type = ChatConfigDB.ChatType.whatsapp))
 
-        self.assertIsNone(self.agent.execute())
+        self.assertIsNone(self.__create_agent().execute())
         self.assertEqual(self.model.prompts, [])
 
     def test_is_dispatchable_accepts_other_user(self):
-        self.di.invoker.telegram_username = "other_user"
+        self.di = self.di.with_context(initiator = replace(self.di.context.initiator, telegram_username = "other_user"))
         self.model.responses.append(external.ai_message(content = "Reply"))
 
-        self.assertEqual(self.agent.execute().content, "Reply")
+        self.assertEqual(self.__create_agent().execute().content, "Reply")
 
     def test_execute_no_reply_needed(self):
-        self.di.invoker_chat.reply_chance_percent = 0
+        self.di = self.di.with_context(origin = replace(self.di.context.origin, reply_chance_percent = 0))
 
-        self.assertIsNone(self.agent.execute())
+        self.assertIsNone(self.__create_agent().execute())
         self.assertEqual(self.model.prompts, [])
 
     def test_execute_no_api_key(self):
@@ -192,17 +193,17 @@ class ChatAgentTest(TestCase):
 
     def test_execute_blocks_unfunded_whatsapp_before_byok_model(self):
         user = self.users.save(replace(
-            self.di.invoker,
+            self.di.context.initiator,
             credit_balance = 0.0,
             whatsapp_user_id = "15551234567",
         ))
-        chat = self.di.chat_config_repo.save(replace(
-            self.di.require_invoker_chat(),
+        chat = self.di.chat_config_repo.save(domain.chat_config(
+            chat_id = uuid4(),
             chat_type = ChatConfigDB.ChatType.whatsapp,
             external_id = user.whatsapp_user_id,
         ))
-        self.di.inject_invoker(user)
-        self.di.inject_invoker_chat(chat)
+        self.members.save(domain.chat_membership(user_id = user.id, chat_id = chat.chat_id))
+        self.di = self.di.with_context(initiator = user).with_target(chat = chat)
         self.tool = replace(self.tool, uses_credits = False, payer_id = user.id)
         agent = self.__create_agent()
         whatsapp = cast(FakeWhatsAppBotAPI, self.di.whatsapp_bot_api)
@@ -217,19 +218,19 @@ class ChatAgentTest(TestCase):
     def test_execute_llm_response(self):
         self.model.responses.append(external.ai_message(content = "LLM response"))
 
-        result = self.agent.execute()
+        result = self.__create_agent().execute()
 
         self.assertEqual(result.content, "LLM response")
 
     def test_execute_removes_attachment_placeholder_from_llm_response(self):
         self.model.responses.append(external.ai_message(content = "Here you go\n\n📎 [ a1 (image/png) ]\n\nDone"))
 
-        self.assertEqual(self.agent.execute().content, "Here you go\n\nDone")
+        self.assertEqual(self.__create_agent().execute().content, "Here you go\n\nDone")
 
     def test_execute_removes_attachment_placeholder_only_llm_response(self):
         self.model.responses.append(external.ai_message(content = "📎 [ a1 (image/png) ]"))
 
-        self.assertEqual(self.agent.execute().content, "")
+        self.assertEqual(self.__create_agent().execute().content, "")
 
     def test_execute_removes_attachment_placeholder_from_llm_content_blocks(self):
         self.model.responses.append(external.ai_message(content = [
@@ -238,7 +239,7 @@ class ChatAgentTest(TestCase):
             {"type": "thinking", "thinking": "internal"},
         ]))
 
-        result = self.agent.execute()
+        result = self.__create_agent().execute()
 
         self.assertEqual(result.content, [
             {"type": "text", "text": "Here"},
@@ -251,7 +252,7 @@ class ChatAgentTest(TestCase):
             external.ai_message(content = "Final response"),
         ])
 
-        result = self.agent.execute()
+        result = self.__create_agent().execute()
 
         self.assertEqual(result.content, "Final response")
         tool_messages = [message for message in self.model.prompts[1] if isinstance(message, ToolMessage)]
@@ -261,7 +262,7 @@ class ChatAgentTest(TestCase):
     def test_execute_exception(self):
         self.model.responses.append(OSError("Test error"))
 
-        result = self.agent.execute()
+        result = self.__create_agent().execute()
 
         self.assertEqual(result.content, "👎")
         sent_messages = self.api.get_sent_messages("test_chat_id")
@@ -270,8 +271,8 @@ class ChatAgentTest(TestCase):
         self.assertIn("Use /settings", sent_messages[0]["text"])
 
     def test_execute_max_iterations_exceeded(self):
-        membership = self.members.get(self.di.invoker.id, self.di.invoker_chat.chat_id)
-        self.members.save(replace(membership, max_iterations = 2))
+        self.members.save(replace(self.di.context.membership, max_iterations = 2))
+        self.di = self.di.refreshed()
         agent = self.__create_agent()
         self.model.responses.extend([
             external.ai_message(content = "", tool_calls = [{"id": "1", "name": "get_version", "args": {}}]),
@@ -285,18 +286,18 @@ class ChatAgentTest(TestCase):
         self.assertEqual(len(self.model.prompts), 2)
 
     def test_execute_waitlist_guard_blocks_unknown_commands(self):
-        self.di.invoker.is_on_waitlist = True
+        self.di = self.di.with_context(initiator = replace(self.di.context.initiator, is_on_waitlist = True))
 
-        result = self.agent.execute()
+        result = self.__create_agent().execute()
 
         self.assertEqual(result.content, "👎")
         self.assertIn("waitlist", self.api.get_sent_messages("test_chat_id")[0]["text"].lower())
         self.assertEqual(self.model.prompts, [])
 
     def test_execute_policy_guard_blocks_active_user_without_policy(self):
-        self.di.invoker.are_policies_accepted = False
+        self.di = self.di.with_context(initiator = replace(self.di.context.initiator, are_policies_accepted = False))
 
-        result = self.agent.execute()
+        result = self.__create_agent().execute()
 
         self.assertEqual(result.content, "👎")
         self.assertIn("policies", self.api.get_sent_messages("test_chat_id")[0]["text"].lower())
@@ -312,8 +313,8 @@ class ChatAgentTest(TestCase):
         self.messages.save(
             domain.chat_message(message_id = "later", text = "Later", sent_at = self.cutoff_sent_at, ingestion_order = 8),
         )
-        membership = self.members.get(self.di.invoker.id, self.di.invoker_chat.chat_id)
-        self.members.save(replace(membership, max_chat_history_depth = 1))
+        self.members.save(replace(self.di.context.membership, max_chat_history_depth = 1))
+        self.di = self.di.refreshed()
         agent = self.__create_agent(explicitly_addressed = True)
         self.model.responses.append(external.ai_message(content = "Reply"))
 
@@ -326,25 +327,24 @@ class ChatAgentTest(TestCase):
         self.assertNotIn("Later", history[0])
 
     def test_should_reply_to_explicitly_addressed_group_burst(self):
-        self.di.invoker_chat.reply_chance_percent = 0
+        self.di = self.di.with_context(origin = replace(self.di.context.origin, reply_chance_percent = 0))
 
         self.assertTrue(self.__create_agent(explicitly_addressed = True).should_reply())
 
     def test_should_not_reply_to_unaddressed_zero_chance_group_burst(self):
-        self.di.invoker_chat.reply_chance_percent = 0
+        self.di = self.di.with_context(origin = replace(self.di.context.origin, reply_chance_percent = 0))
 
         self.assertFalse(self.__create_agent().should_reply())
 
     def test_should_reply_to_private_burst_without_explicit_address(self):
-        self.di.invoker_chat.is_private = True
-        self.di.invoker_chat.reply_chance_percent = 0
+        self.di = self.di.with_context(origin = replace(self.di.context.origin, is_private = True, reply_chance_percent = 0))
 
         self.assertTrue(self.__create_agent().should_reply())
 
     def test_error_routes_to_private_chat_as_single_message(self):
-        self.di.invoker.is_on_waitlist = True
+        self.di = self.di.with_context(initiator = replace(self.di.context.initiator, is_on_waitlist = True))
 
-        result = self.agent.execute()
+        result = self.__create_agent().execute()
 
         self.assertEqual(result.content, "👎")
         sent_messages = self.api.get_sent_messages("test_chat_id")
@@ -355,10 +355,9 @@ class ChatAgentTest(TestCase):
         self.assertIn("Use /settings", sent_text)
 
     def test_error_falls_back_to_inline_when_no_private_chat(self):
-        self.di.invoker.telegram_chat_id = None
-        self.di.invoker.is_on_waitlist = True
+        self.di = self.di.with_context(initiator = replace(self.di.context.initiator, telegram_chat_id = None, is_on_waitlist = True))
 
-        result = self.agent.execute()
+        result = self.__create_agent().execute()
 
         self.assertIn("The waitlist is not open yet", result.content)
         self.assertIn("Use /settings", result.content)
@@ -366,9 +365,9 @@ class ChatAgentTest(TestCase):
 
     def test_error_routing_swallows_private_chat_delivery_failure(self):
         self.api.delivery_errors["test_chat_id"] = OSError("Network error")
-        self.di.invoker.is_on_waitlist = True
+        self.di = self.di.with_context(initiator = replace(self.di.context.initiator, is_on_waitlist = True))
 
-        result = self.agent.execute()
+        result = self.__create_agent().execute()
 
         self.assertEqual(result.content, "👎")
         self.assertEqual(self.api.get_sent_messages("test_chat_id"), [])

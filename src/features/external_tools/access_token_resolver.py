@@ -69,33 +69,32 @@ class AccessTokenResolver:
 
     def get_access_token(self, provider: ExternalToolProvider) -> ResolvedToken | None:
         log.t(f"Resolving access token for provider '{provider.id}'")
-        invoker = self.__di.invoker
 
-        if any(invoker.id == agent.id for agent in SYSTEM_AGENTS):
+        if any(self.__di.context.initiator.id == agent.id for agent in SYSTEM_AGENTS):
             platform_token = self.__get_platform_token_for_provider(provider)
             if platform_token:
-                log.t(f"Using platform token for system agent '{invoker.full_name}'")
-                return ResolvedToken(token = platform_token, payer_id = invoker.id, uses_credits = False)
+                log.t(f"Using platform token for system agent '{self.__di.context.initiator.full_name}'")
+                return ResolvedToken(token = platform_token, payer_id = self.__di.context.initiator.id, uses_credits = False)
 
-        # check if invoker has a direct token
-        user_token = self.__get_user_token_for_provider(invoker, provider)
+        # check if the initiator has a direct token
+        user_token = self.__get_user_token_for_provider(self.__di.context.initiator, provider)
         if user_token:
             log.t(f"Found direct token for provider '{provider.id}'")
-            return ResolvedToken(token = user_token, payer_id = invoker.id, uses_credits = False)
-        log.t("No direct token found for invoker user")
+            return ResolvedToken(token = user_token, payer_id = self.__di.context.initiator.id, uses_credits = False)
+        log.t("No direct token found for initiator")
 
-        # check if invoker has a sponsorship (with caching), and
+        # check if the initiator has a sponsorship (with caching), and
         # check sponsor's token for this provider (if sponsored)
-        sponsor_user = self.__get_sponsor_user(invoker.id.hex)
+        sponsor_user = self.__get_sponsor_user(self.__di.context.initiator.id.hex)
         if sponsor_user:
             sponsor_token = self.__get_user_token_for_provider(sponsor_user, provider)
             if sponsor_token:
                 log.t(f"Found sponsor token for provider '{provider.id}'")
                 return ResolvedToken(token = sponsor_token, payer_id = sponsor_user.id, uses_credits = False)
-        log.t("No sponsor token found for invoker user")
+        log.t("No sponsor token found for initiator")
 
         # fall back to platform keys if billing user has credits
-        billing_user = sponsor_user if sponsor_user is not None else invoker
+        billing_user = sponsor_user if sponsor_user is not None else self.__di.context.initiator
         if billing_user.credit_balance > 0:
             platform_token = self.__get_platform_token_for_provider(provider)
             if platform_token:

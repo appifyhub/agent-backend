@@ -9,15 +9,14 @@ from util import log
 from util.config import config
 from util.error_codes import (
     CHAT_NOT_FOUND,
-    MALFORMED_CHAT_ID,
-    MALFORMED_USER_ID,
     NOT_CHAT_ADMIN,
     NOT_TARGET_USER,
     USER_NOT_FOUND,
     WAITLIST_ACCOUNT_NOT_ACTIVE,
     WAITLIST_INVITED_POLICIES_REQUIRED,
 )
-from util.errors import AuthorizationError, NotFoundError, ValidationError
+from util.errors import AuthorizationError, NotFoundError
+from util.functions import parse_chat_id, parse_user_id
 
 
 class AuthorizationService:
@@ -32,11 +31,7 @@ class AuthorizationService:
             return chat
 
         log.d(f"Validating chat data for '{chat}'")
-        try:
-            chat_uuid = chat if isinstance(chat, UUID) else UUID(hex = chat)
-        except ValueError as e:
-            raise ValidationError(f"Malformed chat ID '{chat}'", MALFORMED_CHAT_ID) from e
-        chat_config = self.__di.chat_config_repo.get(chat_uuid)
+        chat_config = self.__di.chat_config_repo.get(parse_chat_id(chat))
         if not chat_config:
             raise NotFoundError(f"Chat '{chat}' not found", CHAT_NOT_FOUND)
         return chat_config
@@ -45,11 +40,7 @@ class AuthorizationService:
         if isinstance(user, User):
             return user
 
-        try:
-            user_uuid = user if isinstance(user, UUID) else UUID(hex = user)
-        except ValueError as e:
-            raise ValidationError(f"Malformed user ID '{user}'", MALFORMED_USER_ID) from e
-        validated_user = self.__di.user_repo.get(user_uuid)
+        validated_user = self.__di.user_repo.get(parse_user_id(user))
         if not validated_user:
             raise NotFoundError(f"User '{user}' not found", USER_NOT_FOUND)
         return validated_user
@@ -95,16 +86,16 @@ class AuthorizationService:
 
     def validate_chat_admin(
         self,
-        invoker_user: str | UUID | User,
+        initiator: str | UUID | User,
         target_chat: str | UUID | ChatConfig,
     ) -> ChatConfig:
-        invoker_user = self.validate_user(invoker_user)
+        initiator = self.validate_user(initiator)
         chat_config = self.validate_chat(target_chat)
-        log.d(f"Validating admin rights for user '{invoker_user.id.hex}' in chat '{chat_config.chat_id.hex}'")
-        membership = self.__di.chat_membership_service.sync(invoker_user, chat_config)
+        log.d(f"Validating admin rights for user '{initiator.id.hex}' in chat '{chat_config.chat_id.hex}'")
+        membership = self.__di.chat_membership_service.sync(initiator, chat_config)
         if not membership.is_admin:
             raise AuthorizationError(
-                f"User '{invoker_user.id.hex}' is not admin in '{chat_config.title}'",
+                f"User '{initiator.id.hex}' is not admin in '{chat_config.title}'",
                 NOT_CHAT_ADMIN,
             )
         return chat_config
@@ -125,12 +116,12 @@ class AuthorizationService:
         current_admin_chats = self.get_authorized_chats(user)
         return self.__di.chat_membership_service.refresh_chat_memberships(user, current_admin_chats)
 
-    def authorize_for_user(self, invoker_user: str | UUID | User, target_user: str | UUID | User) -> User:
-        invoker_user = self.validate_user(invoker_user)
+    def authorize_for_user(self, initiator: str | UUID | User, target_user: str | UUID | User) -> User:
+        initiator = self.validate_user(initiator)
         target_user = self.validate_user(target_user)
-        log.d(f"Authorizing user '{invoker_user.id.hex}' to access user '{target_user.id.hex}'")
-        if invoker_user.id != target_user.id:
-            raise AuthorizationError(f"Target user '{target_user.id.hex}' is not the allowed user '{invoker_user.id.hex}'", NOT_TARGET_USER)  # noqa: E501
+        log.d(f"Authorizing user '{initiator.id.hex}' to access user '{target_user.id.hex}'")
+        if initiator.id != target_user.id:
+            raise AuthorizationError(f"Target user '{target_user.id.hex}' is not the allowed user '{initiator.id.hex}'", NOT_TARGET_USER)  # ruff: ignore[line-too-long]
         return target_user
 
     def require_user_is_chat_ready(self, user: str | UUID | User) -> User:

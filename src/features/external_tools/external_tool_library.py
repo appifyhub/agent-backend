@@ -55,9 +55,9 @@ GPT_6_2_SOL = ExternalTool(
     ),
 )
 
-GPT_6_2_ASTRA = ExternalTool(
-    id = "gpt-6.2-astra",
-    name = "GPT 6.2 Astra",
+GPT_6_3_ASTRA = ExternalTool(
+    id = "gpt-6.3-astra",
+    name = "GPT 6.3 Astra",
     provider = OPEN_AI,
     types = [ToolType.chat, ToolType.reasoning, ToolType.copywriting, ToolType.vision],
     cost_estimate = CostEstimate(
@@ -423,6 +423,20 @@ IMAGE_SEEDREAM_5_PRO = ExternalTool(
     max_input_images = 10,
 )
 
+IMAGE_GOOGLE_NANO_BANANA_3 = ExternalTool(
+    id = "google/nano-banana-3",
+    name = "Google: Nano Banana 3",
+    provider = REPLICATE,
+    types = [ToolType.images_gen],
+    cost_estimate = CostEstimate(
+        pricing_url = "https://replicate.com/google/nano-banana-3",
+        output_image_1k = 3.5,
+        output_image_2k = 5.5,
+        output_image_4k = 11.5,
+    ),
+    max_input_images = 14,
+)
+
 IMAGE_GOOGLE_NANO_BANANA_2_1 = ExternalTool(
     id = "google/nano-banana-2.1",
     name = "Google: Nano Banana 2.1",
@@ -600,7 +614,7 @@ ALL_EXTERNAL_TOOLS = [
     GPT_6_LUNA,
     GPT_6_1_TERRA,
     GPT_6_2_SOL,
-    GPT_6_2_ASTRA,
+    GPT_6_3_ASTRA,
     GPT_TRANSCRIBE,
     TEXT_EMBEDDING_3_SMALL,
     TEXT_EMBEDDING_3_LARGE,
@@ -631,6 +645,7 @@ ALL_EXTERNAL_TOOLS = [
     IMAGE_GPT_IMAGE_2_6_SUNBURST,
     IMAGE_SEEDREAM_4_5,
     IMAGE_SEEDREAM_5_PRO,
+    IMAGE_GOOGLE_NANO_BANANA_3,
     IMAGE_GOOGLE_NANO_BANANA_2_1,
     IMAGE_GOOGLE_NANO_BANANA_PRO,
     VIDEO_GEN_P_VIDEO,

@@ -16,13 +16,13 @@ PLACEHOLDER_NO_DATA = "{undefined}"
 
 
 def chat(
-    invoker: User,
-    target_chat: ChatConfig,
-    invoker_membership: ChatMembership | None,
+    initiator: User,
+    origin: ChatConfig,
+    membership: ChatMembership | None,
     tools_list: str | None,
 ) -> str:
     # add generic components to prepare the composer
-    agent_user = resolve_agent_user(target_chat.chat_type)
+    agent_user = resolve_agent_user(origin.chat_type)
     composer = prompt_composer.build(
         prompt_library.contexts.core,
         prompt_library.contexts.chat,
@@ -37,27 +37,27 @@ def chat(
         prompt_library.metas.privacy,
     ).add_variables(
         (PromptVar.agent_name, agent_user.full_name or PLACEHOLDER_NO_DATA),
-        (PromptVar.language_name, target_chat.language_name or config.main_language_name),
-        (PromptVar.language_iso, target_chat.language_iso_code or config.main_language_iso_code),
+        (PromptVar.language_name, origin.language_name or config.main_language_name),
+        (PromptVar.language_iso, origin.language_iso_code or config.main_language_iso_code),
         (PromptVar.agent_website, config.website_url),
-        (PromptVar.chat_title, target_chat.title or PLACEHOLDER_NO_DATA),
-        (PromptVar.author_name, invoker.full_name or PLACEHOLDER_NO_DATA),
-        (PromptVar.author_role, invoker.group.value),
+        (PromptVar.chat_title, origin.title or PLACEHOLDER_NO_DATA),
+        (PromptVar.author_name, initiator.full_name or PLACEHOLDER_NO_DATA),
+        (PromptVar.author_role, initiator.group.value),
         (PromptVar.date_and_time, __now()),
         (PromptVar.tools_list, tools_list or PLACEHOLDER_NO_DATA),
-        (PromptVar.allowed_reactions, ", ".join(resolve_allowed_reactions(target_chat.chat_type)) or PLACEHOLDER_NO_DATA),
+        (PromptVar.allowed_reactions, ", ".join(resolve_allowed_reactions(origin.chat_type)) or PLACEHOLDER_NO_DATA),
     )
     # add conditional generic components
-    if invoker_membership and invoker_membership.use_about_me and invoker.about_me and (
-        about_me_text := invoker.about_me.get_secret_value()
+    if membership and membership.use_about_me and initiator.about_me and (
+        about_me_text := initiator.about_me.get_secret_value()
     ):
         composer = (
             composer
             .add_fragments(prompt_library.metas.author_info)
             .add_variables((PromptVar.author_info, about_me_text))
         )
-    if invoker_membership and invoker_membership.use_custom_prompt and invoker.custom_prompt and (
-        custom_prompt_text := invoker.custom_prompt.get_secret_value().strip()
+    if membership and membership.use_custom_prompt and initiator.custom_prompt and (
+        custom_prompt_text := initiator.custom_prompt.get_secret_value().strip()
     ):
         composer = (
             composer
@@ -70,14 +70,14 @@ def chat(
             prompt_library.tones.chat_abot,
         )
     # override and add platform-specific fragments and variables
-    match target_chat.chat_type:
+    match origin.chat_type:
         case ChatConfigDB.ChatType.telegram:
             return (
                 composer
                 .add_fragments(prompt_library.formats.chat_telegram)
                 .add_variables(
                     (PromptVar.agent_username, agent_user.telegram_username or PLACEHOLDER_NO_DATA),
-                    (PromptVar.author_username, invoker.telegram_username or PLACEHOLDER_NO_DATA),
+                    (PromptVar.author_username, initiator.telegram_username or PLACEHOLDER_NO_DATA),
                 )
             ).render()
         case ChatConfigDB.ChatType.whatsapp:
@@ -86,10 +86,10 @@ def chat(
                 .add_fragments(prompt_library.formats.chat_whatsapp)
                 .add_variables(
                     (PromptVar.agent_username, agent_user.whatsapp_user_id or PLACEHOLDER_NO_DATA),
-                    (PromptVar.author_username, invoker.whatsapp_user_id or PLACEHOLDER_NO_DATA),
+                    (PromptVar.author_username, initiator.whatsapp_user_id or PLACEHOLDER_NO_DATA),
                 )
             ).render()
-    raise ConfigurationError(f"Unsupported chat type: {target_chat.chat_type}", UNSUPPORTED_CHAT_TYPE)
+    raise ConfigurationError(f"Unsupported chat type: {origin.chat_type}", UNSUPPORTED_CHAT_TYPE)
 
 
 def copywriting_new_release_version(

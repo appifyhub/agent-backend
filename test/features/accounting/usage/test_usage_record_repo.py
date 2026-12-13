@@ -824,7 +824,7 @@ class UsageRecordReconciliationTest(unittest.TestCase):
 
         self.assertAlmostEqual(delta, -0.4)
         with self.di.new_session() as db:
-            repo = self.di.clone(db = db).usage_record_repo
+            repo = self.di.with_session(db).usage_record_repo
             updated = repo.get_by_user(self.user.id)[0]
             self.assertEqual(updated.api_call_cost_credits, 0.0)
             self.assertAlmostEqual(updated.total_cost_credits, 1.0)
@@ -863,7 +863,7 @@ class UsageRecordReconciliationTest(unittest.TestCase):
         self.repo.mark_latest_delivery_reconciled(self.chat.chat_id, self.recipient.id)
 
         with self.di.new_session() as db:
-            repo = self.di.clone(db = db).usage_record_repo
+            repo = self.di.with_session(db).usage_record_repo
             updated = repo.get_by_user(self.user.id)[0]
             self.assertEqual(updated.api_call_cost_credits, 0.4)
             self.assertEqual(updated.total_cost_credits, 1.4)
@@ -933,7 +933,7 @@ class UsageRecordReconciliationTest(unittest.TestCase):
         self.di.db.commit()
 
         with self.di.new_session() as db:
-            repo = self.di.clone(db = db).usage_record_repo
+            repo = self.di.with_session(db).usage_record_repo
             updated = repo.get_by_user(self.user.id)[0]
             self.assertEqual(updated.api_call_cost_credits, 0.0)
             self.assertAlmostEqual(updated.total_cost_credits, 1.0)

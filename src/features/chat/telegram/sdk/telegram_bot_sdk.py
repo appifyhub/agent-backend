@@ -142,16 +142,21 @@ class TelegramBotSDK:
     def set_status_uploading_video(self, chat_id: int | str):
         self.__di.telegram_bot_api.set_status_uploading_video(chat_id)
 
-    def set_chat_action(self, chat_id: int | str, action: Literal["typing", "upload_photo", "upload_video"]):
+    def set_chat_action(self, chat_config: ChatConfig, action: Literal["typing", "upload_photo", "upload_video"]):
+        platform_chat_id = str(chat_config.external_id)
         if action == "upload_photo":
-            self.set_status_uploading_image(chat_id)
+            self.set_status_uploading_image(platform_chat_id)
         elif action == "upload_video":
-            self.set_status_uploading_video(chat_id)
+            self.set_status_uploading_video(platform_chat_id)
         else:
-            self.set_status_typing(chat_id)
+            self.set_status_typing(platform_chat_id)
 
-    def set_reaction(self, chat_id: int | str, message_id: int | str, reaction: str | None):
-        self.__di.telegram_bot_api.set_reaction(chat_id = chat_id, message_id = message_id, reaction = reaction)
+    def set_reaction(self, chat_config: ChatConfig, message_id: int | str, reaction: str | None):
+        self.__di.telegram_bot_api.set_reaction(
+            chat_id = str(chat_config.external_id),
+            message_id = message_id,
+            reaction = reaction,
+        )
 
     def send_button_link(self, chat_config: ChatConfig, link_url: str, button_text: str = "⚙️") -> ChatMessage:
         sent_message = self.__di.telegram_bot_api.send_button_link(chat_config.external_id, link_url, button_text)
@@ -185,7 +190,7 @@ class TelegramBotSDK:
             text = text,
         )
         stored_message = self.__di.chat_message_repo.save(message)
-        self.__di.spending_service.charge_for_message_delivery(chat_config, self.__di.invoker.id)
+        self.__di.spending_service.charge_for_message_delivery(chat_config, self.__di.context.initiator.id)
         return stored_message
 
     # noinspection PyMethodMayBeStatic

@@ -38,6 +38,7 @@ from util.error_codes import (
     INVALID_SETTINGS_TYPE,
     NO_PRIVATE_CHAT,
     NOT_CHAT_ADMIN,
+    NOT_TARGET_USER,
     POLICY_ACCEPTANCE_REQUIRED,
     WAITLIST_ACCOUNT_NOT_ACTIVE,
 )
@@ -63,8 +64,7 @@ class SettingsControllerTest(TestCase):
         self.agent = self.di.user_repo.save(stubs.domain.user(
             id = THE_AGENT.id, telegram_user_id = None, whatsapp_user_id = None, connect_key = "AGENT-KEY",
         ))
-        self.di.inject_invoker(self.user)
-        self.di.inject_invoker_chat(self.chat)
+        self.di = self.di.with_context(initiator = self.user, origin = self.chat)
         self.bot = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
         tool = self.di.tool_choice_resolver.require_tool(ToolType.copywriting, default_tool_for(ToolType.copywriting))
         self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(tool))
@@ -98,11 +98,14 @@ class SettingsControllerTest(TestCase):
         self.assertEqual(claims["platform_handle"], self.user.telegram_username)
 
     def test_create_settings_link_success_user_settings(self):
-        result = self.controller.create_settings_link("user")
+        self.addCleanup(setattr, config, "main_language_iso_code", config.main_language_iso_code)
+        config.main_language_iso_code = "de"
+        controller = self.di.with_context(origin = replace(self.chat, language_iso_code = None)).settings_controller
+        result = controller.create_settings_link("user")
 
         self.assertEqual(result.settings_link, self.shortener.short_url)
         self.assertTrue(self.shortener.requested_urls[-1].startswith(
-            f"{config.backoffice_url_base}/en/user/{self.user.id.hex}/settings?token=",
+            f"{config.backoffice_url_base}/de/user/{self.user.id.hex}/settings?token=",
         ))
 
     def test_create_settings_link_success_chat_settings(self):
@@ -120,9 +123,9 @@ class SettingsControllerTest(TestCase):
         self.assertEqual(context.exception.error_code, INVALID_SETTINGS_TYPE)
 
     def test_create_settings_link_chat_type_no_chat_context_falls_back_to_user(self):
-        self.di.inject_invoker_chat(None)
+        controller = self.di.with_context(origin = None).settings_controller
 
-        result = self.controller.create_settings_link("chat", chat_type = ChatConfigDB.ChatType.telegram)
+        result = controller.create_settings_link("chat", chat_type = ChatConfigDB.ChatType.telegram)
 
         self.assertEqual(result.settings_link, self.shortener.short_url)
         self.assertTrue(self.shortener.requested_urls[-1].startswith(
@@ -130,41 +133,35 @@ class SettingsControllerTest(TestCase):
         ))
 
     def test_fetch_user_settings_success(self):
-        invoker_user = self.user
-
         controller = self.controller
-        result = controller.fetch_user_settings(invoker_user.id.hex)
+        result = controller.fetch_user_settings(self.user.id.hex)
 
-        self.assertEqual(result.id, invoker_user.id.hex)
-        self.assertEqual(result.full_name, invoker_user.full_name)
-        self.assertEqual(result.telegram_username, invoker_user.telegram_username)
-        self.assertEqual(result.telegram_chat_id, invoker_user.telegram_chat_id)
-        self.assertEqual(result.telegram_user_id, invoker_user.telegram_user_id)
-        self.assertEqual(result.group, invoker_user.group.value)
-        self.assertEqual(result.tool_choice_videos_gen, invoker_user.tool_choice_videos_gen)
+        self.assertEqual(result.id, self.user.id.hex)
+        self.assertEqual(result.full_name, self.user.full_name)
+        self.assertEqual(result.telegram_username, self.user.telegram_username)
+        self.assertEqual(result.telegram_chat_id, self.user.telegram_chat_id)
+        self.assertEqual(result.telegram_user_id, self.user.telegram_user_id)
+        self.assertEqual(result.group, self.user.group.value)
+        self.assertEqual(result.tool_choice_videos_gen, self.user.tool_choice_videos_gen)
         self.assertFalse(result.is_sponsored)
 
     def test_fetch_user_settings_masks_all_token_fields(self):
-        invoker_user = self.user
-
         controller = self.controller
-        result = controller.fetch_user_settings(invoker_user.id.hex)
+        result = controller.fetch_user_settings(self.user.id.hex)
 
-        self.assertEqual(result.open_ai_key, mask_secret(invoker_user.open_ai_key))
-        self.assertEqual(result.anthropic_key, mask_secret(invoker_user.anthropic_key))
-        self.assertEqual(result.google_ai_key, mask_secret(invoker_user.google_ai_key))
-        self.assertEqual(result.perplexity_key, mask_secret(invoker_user.perplexity_key))
-        self.assertEqual(result.replicate_key, mask_secret(invoker_user.replicate_key))
-        self.assertEqual(result.rapid_api_key, mask_secret(invoker_user.rapid_api_key))
-        self.assertEqual(result.coinmarketcap_key, mask_secret(invoker_user.coinmarketcap_key))
-        self.assertEqual(result.twelve_data_api_key, mask_secret(invoker_user.twelve_data_api_key))
-        self.assertEqual(result.x_key, mask_secret(invoker_user.x_key))
-        self.assertEqual(result.x_ai_key, mask_secret(invoker_user.x_ai_key))
-        self.assertEqual(result.tool_choice_api_stock_quote, invoker_user.tool_choice_api_stock_quote)
+        self.assertEqual(result.open_ai_key, mask_secret(self.user.open_ai_key))
+        self.assertEqual(result.anthropic_key, mask_secret(self.user.anthropic_key))
+        self.assertEqual(result.google_ai_key, mask_secret(self.user.google_ai_key))
+        self.assertEqual(result.perplexity_key, mask_secret(self.user.perplexity_key))
+        self.assertEqual(result.replicate_key, mask_secret(self.user.replicate_key))
+        self.assertEqual(result.rapid_api_key, mask_secret(self.user.rapid_api_key))
+        self.assertEqual(result.coinmarketcap_key, mask_secret(self.user.coinmarketcap_key))
+        self.assertEqual(result.twelve_data_api_key, mask_secret(self.user.twelve_data_api_key))
+        self.assertEqual(result.x_key, mask_secret(self.user.x_key))
+        self.assertEqual(result.x_ai_key, mask_secret(self.user.x_ai_key))
+        self.assertEqual(result.tool_choice_api_stock_quote, self.user.tool_choice_api_stock_quote)
 
     def test_save_user_settings_updates_all_tokens_and_selected_tool_choices(self):
-        invoker_user = self.user
-
         controller = self.controller
         payload = stubs.api.user_settings_payload(
             full_name = None,
@@ -196,12 +193,12 @@ class SettingsControllerTest(TestCase):
             are_policies_accepted = None,
         )
 
-        controller.save_user_settings(invoker_user.id.hex, payload)
+        controller.save_user_settings(self.user.id.hex, payload)
 
         saved_user = self.di.user_repo.get(self.user.id)
-        self.assertEqual(saved_user.full_name, invoker_user.full_name)
-        self.assertEqual(saved_user.about_me, invoker_user.about_me)
-        self.assertEqual(saved_user.custom_prompt, invoker_user.custom_prompt)
+        self.assertEqual(saved_user.full_name, self.user.full_name)
+        self.assertEqual(saved_user.about_me, self.user.about_me)
+        self.assertEqual(saved_user.custom_prompt, self.user.custom_prompt)
         self.assertEqual(saved_user.open_ai_key.get_secret_value(), "new_openai_key")
         self.assertEqual(saved_user.anthropic_key.get_secret_value(), "new_anthropic_key")
         self.assertEqual(saved_user.google_ai_key.get_secret_value(), "new_google_ai_key")
@@ -214,41 +211,37 @@ class SettingsControllerTest(TestCase):
         self.assertEqual(saved_user.x_ai_key.get_secret_value(), "new_x_ai_key")
         self.assertEqual(saved_user.tool_choice_chat, payload.tool_choice_chat)
         self.assertEqual(saved_user.tool_choice_reasoning, payload.tool_choice_reasoning)
-        self.assertEqual(saved_user.tool_choice_copywriting, invoker_user.tool_choice_copywriting)
+        self.assertEqual(saved_user.tool_choice_copywriting, self.user.tool_choice_copywriting)
         self.assertEqual(saved_user.tool_choice_vision, payload.tool_choice_vision)
-        self.assertEqual(saved_user.tool_choice_hearing, invoker_user.tool_choice_hearing)
+        self.assertEqual(saved_user.tool_choice_hearing, self.user.tool_choice_hearing)
         self.assertEqual(saved_user.tool_choice_images_gen, payload.tool_choice_images_gen)
         self.assertEqual(saved_user.tool_choice_videos_gen, payload.tool_choice_videos_gen)
         self.assertEqual(saved_user.tool_choice_search, payload.tool_choice_search)
-        self.assertEqual(saved_user.tool_choice_embedding, invoker_user.tool_choice_embedding)
-        self.assertEqual(saved_user.tool_choice_api_fiat_exchange, invoker_user.tool_choice_api_fiat_exchange)
-        self.assertEqual(saved_user.tool_choice_api_crypto_exchange, invoker_user.tool_choice_api_crypto_exchange)
+        self.assertEqual(saved_user.tool_choice_embedding, self.user.tool_choice_embedding)
+        self.assertEqual(saved_user.tool_choice_api_fiat_exchange, self.user.tool_choice_api_fiat_exchange)
+        self.assertEqual(saved_user.tool_choice_api_crypto_exchange, self.user.tool_choice_api_crypto_exchange)
         self.assertEqual(saved_user.tool_choice_api_stock_quote, payload.tool_choice_api_stock_quote)
-        self.assertEqual(saved_user.tool_choice_api_twitter, invoker_user.tool_choice_api_twitter)
-        self.assertEqual(saved_user.are_policies_accepted, invoker_user.are_policies_accepted)
+        self.assertEqual(saved_user.tool_choice_api_twitter, self.user.tool_choice_api_twitter)
+        self.assertEqual(saved_user.are_policies_accepted, self.user.are_policies_accepted)
 
     def test_save_user_settings_failure_invalid_tool_choice(self):
-        invoker_user = self.user
-
         controller = self.controller
         payload = stubs.api.user_settings_payload(
             tool_choice_chat = "unconfigured-tool",
         )
 
         with self.assertRaises(ValidationError) as context:
-            controller.save_user_settings(invoker_user.id.hex, payload)
+            controller.save_user_settings(self.user.id.hex, payload)
 
         self.assertIn("Invalid tool choice", str(context.exception))
         self.assertIn("not recognized", str(context.exception))
 
     def test_save_user_settings_reject_policy_false(self):
-        invoker_user = self.user
-
         controller = self.controller
         payload = stubs.api.user_settings_payload(are_policies_accepted = False)
 
         with self.assertRaises(ValidationError) as context:
-            controller.save_user_settings(invoker_user.id.hex, payload)
+            controller.save_user_settings(self.user.id.hex, payload)
 
         self.assertEqual(context.exception.error_code, POLICY_ACCEPTANCE_REQUIRED)
 
@@ -529,17 +522,18 @@ class SettingsControllerTest(TestCase):
         self.assertNotIn("sponsored_by", claims)
 
     def test_create_settings_link_no_telegram_chat_id(self):
-        self.di.inject_invoker(replace(self.user, telegram_chat_id = None, telegram_user_id = None))
+        user = replace(self.user, telegram_chat_id = None, telegram_user_id = None)
+        controller = self.di.with_context(initiator = user).settings_controller
 
         with self.assertRaises(AuthorizationError) as context:
-            self.controller.create_settings_link()
+            controller.create_settings_link()
 
         self.assertEqual(context.exception.error_code, NO_PRIVATE_CHAT)
 
     def test_fetch_external_tools_success_mixed_configuration(self):
-        self.di.user_repo.save(replace(self.user, anthropic_key = None, credit_balance = 0.0))
+        user = self.di.user_repo.save(replace(self.user, anthropic_key = None, credit_balance = 0.0))
 
-        result = self.controller.fetch_external_tools(self.user.id.hex)
+        result = self.controller.fetch_external_tools(user)
 
         self.assertEqual(len(result.tools), len(ALL_EXTERNAL_TOOLS))
         self.assertEqual(len(result.providers), len(ALL_PROVIDERS))
@@ -555,6 +549,12 @@ class SettingsControllerTest(TestCase):
         for choices in result.presets.values():
             self.assertTrue(choices)
             self.assertTrue(all(isinstance(key, str) and isinstance(value, str) and value for key, value in choices.items()))
+
+    def test_fetch_external_tools_rejects_another_account(self):
+        with self.assertRaises(AuthorizationError) as context:
+            self.controller.fetch_external_tools(self.agent)
+
+        self.assertEqual(context.exception.error_code, NOT_TARGET_USER)
 
     def test_fetch_external_tools_includes_cost_estimate(self):
         result = self.controller.fetch_external_tools(self.user.id.hex)
@@ -573,9 +573,9 @@ class SettingsControllerTest(TestCase):
         self.assertEqual(verify_jwt_token(url.split("token=")[1])["sub"], self.user.id.hex)
 
     def test_create_help_link_success_with_custom_language(self):
-        self.di.inject_invoker_chat(replace(self.chat, language_iso_code = "es"))
+        controller = self.di.with_context(origin = replace(self.chat, language_iso_code = "es")).settings_controller
 
-        result = self.controller.create_help_link()
+        result = controller.create_help_link()
 
         self.assertEqual(result, self.shortener.short_url)
         url = self.shortener.requested_urls[-1]
@@ -583,10 +583,11 @@ class SettingsControllerTest(TestCase):
         self.assertEqual(verify_jwt_token(url.split("token=")[1])["sub"], self.user.id.hex)
 
     def test_create_help_link_failure_no_telegram_chat_id(self):
-        self.di.inject_invoker(replace(self.user, telegram_chat_id = None, telegram_user_id = None))
+        user = replace(self.user, telegram_chat_id = None, telegram_user_id = None)
+        controller = self.di.with_context(initiator = user).settings_controller
 
         with self.assertRaises(AuthorizationError) as context:
-            self.controller.create_help_link()
+            controller.create_help_link()
 
         self.assertEqual(context.exception.error_code, NO_PRIVATE_CHAT)
 

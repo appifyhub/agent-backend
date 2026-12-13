@@ -6,7 +6,7 @@ from typing import BinaryIO
 
 import requests
 
-from api.auth import create_public_attachment_token, verify_public_attachment_token
+from api.auth import PublicAttachmentTokenClaims, create_public_attachment_token, verify_public_attachment_token
 from di.di import DI
 from features.chat.attachment.chat_attachment import ChatAttachment
 from features.chat.attachment.storage.attachment_storage import PublicAttachment
@@ -19,11 +19,12 @@ from util.error_codes import (
     MALFORMED_ATTACHMENT_ID,
     MEDIA_DOWNLOAD_FAILED,
     MISSING_ATTACHMENT_IDS,
+    MISSING_CHAT_CONTEXT,
     MISSING_CONTENT,
     NOT_CHAT_MEMBER,
     UNSUPPORTED_MEDIA_TYPE,
 )
-from util.errors import AuthorizationError, ExternalServiceError, NotFoundError, ValidationError
+from util.errors import AuthorizationError, ConfigurationError, ExternalServiceError, NotFoundError, ValidationError
 from util.url_guard import guarded_get
 
 
@@ -59,21 +60,22 @@ class ChatAttachmentService:
             raise NotFoundError(f"Attachment '{attachment}' not found", ATTACHMENT_NOT_FOUND)
         return stored_attachment
 
-    def __require_membership(self, attachment: ChatAttachment) -> ChatAttachment:
-        membership = self.__di.chat_membership_service.get(self.__di.invoker.id, attachment.chat_id)
+    def get_public_attachment(self, claims: PublicAttachmentTokenClaims) -> ChatAttachment:
+        attachment = self.get(claims.attachment_id)
+        if attachment.chat_id.hex != claims.chat_id:
+            raise NotFoundError(f"Attachment '{claims.attachment_id}' not found", ATTACHMENT_NOT_FOUND)
+        return attachment
+
+    def require_initiator_access(self, attachment: ChatAttachment | str) -> ChatAttachment:
+        attachment = self.get(attachment)
+        membership = self.__di.chat_membership_service.get(self.__di.context.initiator.id, attachment.chat_id)
         if membership is None:
-            message = f"User '{self.__di.invoker.id.hex}' is not a member of chat '{attachment.chat_id.hex}'"
+            message = f"User '{self.__di.context.initiator.id.hex}' is not a member of chat '{attachment.chat_id.hex}'"
             raise AuthorizationError(message, NOT_CHAT_MEMBER)
         return attachment
 
     def stream_attachment(self, attachment: ChatAttachment | str) -> ResolvedAttachmentStream:
         attachment = self.get(attachment)
-
-        # validate that the invoker has rights to access this attachment
-        membership = self.__di.chat_membership_service.get(self.__di.invoker.id, attachment.chat_id)
-        if membership is None:
-            message = f"User '{self.__di.invoker.id.hex}' is not a member of chat '{attachment.chat_id.hex}'"
-            raise AuthorizationError(message, NOT_CHAT_MEMBER)
 
         return ResolvedAttachmentStream(
             stream = self.__di.attachment_storage.open(attachment),
@@ -138,7 +140,7 @@ class ChatAttachmentService:
             attachment,
             mime_type = mime_type,
             extension = extension,
-            uploader_user_id = attachment.uploader_user_id or self.__di.invoker.id,
+            uploader_user_id = attachment.uploader_user_id or self.__di.context.initiator.id,
         )
 
         # next, check if we need to store the media content in our storage
@@ -167,11 +169,12 @@ class ChatAttachmentService:
         # backends that serve directly-reachable object URLs bypass token minting entirely
         if self.__di.attachment_storage.SERVES_PUBLIC_URLS:
             return self.__di.attachment_storage.public_attachment_for(attachment)
+        attachment = self.require_initiator_access(attachment)
         valid_until = datetime.now() + timedelta(seconds = config.attachment_public_token_ttl_seconds)
         token = create_public_attachment_token(
             chat_id = attachment.chat_id.hex,
             attachment_id = attachment.id,
-            issuer_user_id = self.__di.invoker.id.hex,
+            issuer_user_id = self.__di.context.initiator.id.hex,
             ttl_seconds = config.attachment_public_token_ttl_seconds,
         )
         return PublicAttachment(
@@ -200,17 +203,21 @@ class ChatAttachmentService:
     def resolve_attachments(self, attachment_ids: list[str] | None, urls: list[str] | None) -> list[ChatAttachment]:
         if not attachment_ids and not urls:
             raise ValidationError("No attachment IDs or URLs provided", MISSING_ATTACHMENT_IDS)
-        invoker_id = self.__di.invoker.id
-        chat_id = self.__di.require_invoker_chat().chat_id
+        if self.__di.context.origin is None:
+            raise ConfigurationError("An origin chat is required to resolve attachments", MISSING_CHAT_CONTEXT)
         # resolve local attachments by fetching from the DB
         local_attachments: list[ChatAttachment] = [
-            self.__require_membership(self.get(attachment_id))
+            self.require_initiator_access(attachment_id)
             for attachment_id in (attachment_ids or [])
         ]
         # resolve the remote attachments by pulling content for each
         remote_attachments: list[ChatAttachment] = [
             self.save(
-                attachment = ChatAttachment(chat_id = chat_id, uploader_user_id = invoker_id, last_url = url),
+                attachment = ChatAttachment(
+                    chat_id = self.__di.context.origin.chat_id,
+                    uploader_user_id = self.__di.context.initiator.id,
+                    last_url = url,
+                ),
                 remote_url = url,
             )
             for url in (urls or [])
@@ -297,8 +304,7 @@ class ChatAttachmentService:
             return self.__di.chat_attachment_repo.get(filename.rsplit(".", 1)[0])
         if self.is_own_public_url(url):
             token = url.rsplit("/", 1)[-1]
-            claims = verify_public_attachment_token(token)
-            return self.__di.chat_attachment_repo.get(claims.attachment_id)
+            return self.get_public_attachment(verify_public_attachment_token(token))
         if self.is_own_private_url(url):
             return self.__di.chat_attachment_repo.get(url.rsplit("/", 1)[-1])
         return None

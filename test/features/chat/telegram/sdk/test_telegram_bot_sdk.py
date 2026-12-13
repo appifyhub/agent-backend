@@ -8,6 +8,7 @@ from util.di_utils import di_for_tests
 
 from di.di import DI
 from features.chat.attachment.chat_attachment_service import ChatAttachmentService
+from features.chat.config.chat_config import ChatConfig
 from features.chat.message.chat_message_repo import ChatMessageRepository
 from features.chat.telegram.sdk.telegram_bot_sdk import TelegramBotSDK
 from features.integrations.integration_config import THE_AGENT
@@ -16,6 +17,7 @@ from features.integrations.integration_config import THE_AGENT
 class TelegramBotSDKTest(TestCase):
 
     di: DI
+    chat: ChatConfig
     sdk: TelegramBotSDK
     api: FakeTelegramBotAPI
     attachments: ChatAttachmentService
@@ -23,14 +25,17 @@ class TelegramBotSDKTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(domain.user())
+        payer = self.di.user_repo.save(domain.user(credit_balance = 10.0))
+        self.chat = self.di.chat_config_repo.save(domain.chat_config(external_id = payer.telegram_chat_id))
+        self.di.chat_membership_service.ensure_for_inbound(payer, self.chat)
+        self.di = self.di.with_context(initiator = payer, origin = self.chat)
         self.api = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
         self.attachments = self.di.chat_attachment_service
         self.messages = self.di.chat_message_repo
         self.sdk = self.di.telegram_bot_sdk
 
     def test_send_text_message(self):
-        chat = domain.chat_config()
+        chat = self.chat
         text = "test message"
 
         result = self.sdk.send_text_message(chat_config = chat, text = text)
@@ -49,16 +54,7 @@ class TelegramBotSDKTest(TestCase):
         self.assertEqual(self.messages.get(chat.chat_id, result.message_id), result)
 
     def test_successful_send_keeps_free_delivery_unbilled(self):
-        payer = self.di.user_repo.save(domain.user(credit_balance = 10.0))
-        chat = self.di.chat_config_repo.save(domain.chat_config(
-            external_id = payer.telegram_chat_id or "",
-            is_private = True,
-        ))
-        self.di.chat_membership_repo.save(domain.chat_membership(
-            user_id = payer.id,
-            chat_id = chat.chat_id,
-        ))
-        self.di.inject_invoker(payer)
+        payer, chat = self.di.context.initiator, self.chat
 
         result = self.sdk.send_text_message(chat, "test message")
 
@@ -68,7 +64,7 @@ class TelegramBotSDKTest(TestCase):
 
     def test_send_photo(self):
         attachment = domain.chat_attachment(id = "local123", mime_type = "image/png")
-        chat = domain.chat_config()
+        chat = self.chat
 
         result = self.sdk.send_photo(chat_config = chat, attachment = attachment, caption = "test photo")
 
@@ -86,7 +82,7 @@ class TelegramBotSDKTest(TestCase):
 
     def test_send_document(self):
         attachment = domain.chat_attachment(id = "local456", mime_type = None)
-        chat = domain.chat_config()
+        chat = self.chat
 
         result = self.sdk.send_document(chat_config = chat, attachment = attachment, caption = "test document")
 
@@ -109,7 +105,7 @@ class TelegramBotSDKTest(TestCase):
         attachment = domain.chat_attachment(id = "local789", extension = "mp4", mime_type = "video/mp4")
         content = external.video_bytes()
         self.di.attachment_storage.put(attachment, content)
-        chat = domain.chat_config()
+        chat = self.chat
         result = self.sdk.send_video(chat_config = chat, attachment = attachment, caption = "test video")
 
         self.assertEqual(self.api.get_sent_message(result.message_id), {
@@ -130,7 +126,7 @@ class TelegramBotSDKTest(TestCase):
     def test_send_video_document_uses_stored_bytes_and_attachment_filename(self):
         attachment = domain.chat_attachment(id = "local-video", extension = "mp4", mime_type = "video/mp4")
         self.di.attachment_storage.put(attachment, b"video content")
-        chat = domain.chat_config()
+        chat = self.chat
 
         result = self.sdk.send_document(chat_config = chat, attachment = attachment)
 
@@ -141,30 +137,30 @@ class TelegramBotSDKTest(TestCase):
         self.assertEqual(self.attachments.get(attachment.id).message_id, result.message_id)
 
     def test_set_status_typing(self):
-        chat_id = domain.chat_config().external_id
+        chat_id = self.chat.external_id
 
         self.sdk.set_status_typing(chat_id)
 
         self.assertEqual(self.api.statuses[chat_id], "typing")
 
     def test_set_status_uploading_image(self):
-        chat_id = domain.chat_config().external_id
+        chat_id = self.chat.external_id
 
         self.sdk.set_status_uploading_image(chat_id)
 
         self.assertEqual(self.api.statuses[chat_id], "upload_photo")
 
     def test_set_reaction(self):
-        chat_id = domain.chat_config().external_id
+        chat = self.chat
         message_id = external.telegram_message().message_id
 
-        self.sdk.set_reaction(chat_id, message_id, "👍")
+        self.sdk.set_reaction(chat, message_id, "👍")
 
-        self.assertEqual(self.api.reactions[(chat_id, str(message_id))], "👍")
+        self.assertEqual(self.api.reactions[(chat.external_id, str(message_id))], "👍")
 
     def test_send_button_link(self):
         link_url = "https://test.example.com/settings/key123"
-        chat = domain.chat_config()
+        chat = self.chat
         for button_text in ("⚙️", None, "test"):
             with self.subTest(button_text = button_text):
                 if button_text is None:
@@ -182,7 +178,7 @@ class TelegramBotSDKTest(TestCase):
                 self.assertEqual(self.messages.get(chat.chat_id, result.message_id), result)
 
     def test_get_chat_member(self):
-        chat_id = domain.chat_config().external_id
+        chat_id = self.chat.external_id
         member = external.telegram_chat_member()
         user_id = str(member.user.id)
         self.api.members[(chat_id, user_id)] = member

@@ -37,8 +37,7 @@ class AssetAlertServiceTest(TestCase):
         self.di = self.enterContext(di_for_tests())
         self.user = self.di.user_repo.save(stubs.domain.user())
         self.chat = self.di.chat_config_repo.save(stubs.domain.chat_config(is_private = False))
-        self.di.inject_invoker(self.user)
-        self.di.inject_invoker_chat(self.chat)
+        self.di = self.di.with_context(initiator = self.user, origin = self.chat)
         self.service = self.di.asset_alert_service(self.chat.chat_id.hex)
         self.repo = self.di.price_alert_repo
         self.http = cast(FakeHTTPClient, self.di.http_client())
@@ -115,8 +114,7 @@ class AssetAlertServiceTest(TestCase):
 
     def test_private_chat_owner_can_create_alert(self):
         chat = self.di.chat_config_repo.save(replace(self.chat, is_private = True, external_id = self.user.telegram_chat_id))
-        self.di.inject_invoker_chat(chat)
-        service = self.di.asset_alert_service(chat.chat_id.hex)
+        service = self.di.with_context(origin = chat).asset_alert_service(chat.chat_id.hex)
         self.http.responses[self.crypto_url].append(stubs.external.http_json_response(
             stubs.external.crypto_exchange_response(price = 1.5),
         ))

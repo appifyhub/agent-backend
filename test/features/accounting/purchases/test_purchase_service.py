@@ -136,7 +136,7 @@ class PurchaseServiceTest(TestCase):
         ))
         chat = self.di.chat_config_repo.save(stubs.domain.chat_config(external_id = self.user.telegram_chat_id))
         self.di.chat_membership_repo.save(stubs.domain.chat_membership(user_id = self.user.id, chat_id = chat.chat_id))
-        agent_di = self.di.clone(invoker_id = THE_AGENT.id.hex)
+        agent_di = self.di.with_context(initiator = THE_AGENT.id)
         tool = agent_di.tool_choice_resolver.require_tool(ToolType.copywriting, default_tool_for(ToolType.copywriting))
         model = cast(FakeChatModel, agent_di.base_chat_langchain_model(tool))
         model.responses.append(stubs.external.ai_message(content = "Purchase confirmed."))
@@ -153,6 +153,8 @@ class PurchaseServiceTest(TestCase):
             [message["text"] for message in api.get_sent_messages(str(chat.external_id))],
             ["Purchase confirmed."],
         )
+        records = self.di.usage_record_repo.get_by_user(self.user.id, purpose = ToolType.copywriting.value)
+        self.assertEqual([(record.payer_id, record.uses_credits) for record in records], [(THE_AGENT.id, False)])
 
     def test_record_purchase_logs_error_and_preserves_purchase_when_delivery_cannot_be_funded(self):
         self.di.user_repo.save(stubs.domain.user(
@@ -183,7 +185,7 @@ class PurchaseServiceTest(TestCase):
             message_id = "purchase-message",
             sent_at = datetime.now(),
         ))
-        agent_di = self.di.clone(invoker_id = THE_AGENT.id.hex)
+        agent_di = self.di.with_context(initiator = THE_AGENT.id)
         tool = agent_di.tool_choice_resolver.require_tool(ToolType.copywriting, default_tool_for(ToolType.copywriting))
         model = cast(FakeChatModel, agent_di.base_chat_langchain_model(tool))
         api = cast(FakeWhatsAppBotAPI, self.di.whatsapp_bot_api)

@@ -8,6 +8,7 @@ from util.di_utils import di_for_tests
 from db.model.chat_config import ChatConfigDB
 from di.di import DI
 from features.chat.attachment.chat_attachment_service import ChatAttachmentService
+from features.chat.config.chat_config import ChatConfig
 from features.chat.message.chat_message_repo import ChatMessageRepository
 from features.chat.whatsapp.sdk.whatsapp_bot_sdk import WhatsAppBotSDK
 from features.integrations.integration_config import THE_AGENT
@@ -16,6 +17,7 @@ from features.integrations.integration_config import THE_AGENT
 class WhatsAppBotSDKTest(TestCase):
 
     di: DI
+    chat: ChatConfig
     sdk: WhatsAppBotSDK
     api: FakeWhatsAppBotAPI
     attachments: ChatAttachmentService
@@ -23,14 +25,20 @@ class WhatsAppBotSDKTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(domain.user())
+        payer = self.di.user_repo.save(domain.user(whatsapp_user_id = "15551234567", credit_balance = 10.0))
+        self.chat = self.di.chat_config_repo.save(domain.chat_config(
+            chat_type = ChatConfigDB.ChatType.whatsapp,
+            external_id = payer.whatsapp_user_id,
+        ))
+        self.di.chat_membership_service.ensure_for_inbound(payer, self.chat)
+        self.di = self.di.with_context(initiator = payer, origin = self.chat)
         self.api = cast(FakeWhatsAppBotAPI, self.di.whatsapp_bot_api)
         self.attachments = self.di.chat_attachment_service
         self.messages = self.di.chat_message_repo
         self.sdk = self.di.whatsapp_bot_sdk
 
     def test_send_text_message(self):
-        chat = domain.chat_config()
+        chat = self.chat
 
         result = self.sdk.send_text_message(chat_config = chat, text = "test message")
 
@@ -42,21 +50,8 @@ class WhatsAppBotSDKTest(TestCase):
         self.assertEqual(result.chat_id, chat.chat_id)
         self.assertEqual(self.messages.get(chat.chat_id, result.message_id), result)
 
-    def test_successful_send_charges_invoker_for_delivery(self):
-        payer = self.di.user_repo.save(domain.user(
-            whatsapp_user_id = "15551234567",
-            credit_balance = 10.0,
-        ))
-        chat = self.di.chat_config_repo.save(domain.chat_config(
-            chat_type = ChatConfigDB.ChatType.whatsapp,
-            external_id = payer.whatsapp_user_id,
-            is_private = True,
-        ))
-        self.di.chat_membership_repo.save(domain.chat_membership(
-            user_id = payer.id,
-            chat_id = chat.chat_id,
-        ))
-        self.di.inject_invoker(payer)
+    def test_successful_send_charges_initiator_for_delivery(self):
+        payer, chat = self.di.context.initiator, self.chat
         price = self.di.messaging_price_service.get(chat.chat_type, payer.whatsapp_user_id or "")
 
         self.sdk.send_text_message(chat, "test message")
@@ -70,7 +65,7 @@ class WhatsAppBotSDKTest(TestCase):
         self.assertFalse(records[0].is_delivery_reconciled)
 
     def test_send_photo(self):
-        chat = domain.chat_config()
+        chat = self.chat
         attachment = domain.chat_attachment(id = "local123", mime_type = None)
 
         result = self.sdk.send_photo(chat_config = chat, attachment = attachment, caption = "test photo")
@@ -87,7 +82,7 @@ class WhatsAppBotSDKTest(TestCase):
         self.assertEqual(self.messages.get(chat.chat_id, result.message_id), result)
 
     def test_send_document(self):
-        chat = domain.chat_config()
+        chat = self.chat
         attachment = domain.chat_attachment(id = "local456", extension = "pdf", mime_type = None)
 
         result = self.sdk.send_document(chat_config = chat, attachment = attachment, caption = "test document")
@@ -105,7 +100,7 @@ class WhatsAppBotSDKTest(TestCase):
         self.assertEqual(self.messages.get(chat.chat_id, result.message_id), result)
 
     def test_send_video(self):
-        chat = domain.chat_config()
+        chat = self.chat
         attachment = domain.chat_attachment(id = "local789", mime_type = "video/mp4")
 
         result = self.sdk.send_video(chat_config = chat, attachment = attachment, caption = "test video")
@@ -122,16 +117,16 @@ class WhatsAppBotSDKTest(TestCase):
         self.assertEqual(self.messages.get(chat.chat_id, result.message_id), result)
 
     def test_set_reaction(self):
-        chat_id = domain.chat_config().external_id
+        chat = self.chat
         message_id = external.whatsapp_sent_message_response().id
 
-        self.sdk.set_reaction(chat_id, message_id, "👍")
+        self.sdk.set_reaction(chat, message_id, "👍")
 
-        self.assertEqual(self.api.reactions[(chat_id, message_id)], "👍")
+        self.assertEqual(self.api.reactions[(chat.external_id, message_id)], "👍")
 
     def test_send_button_link(self):
         link_url = "https://test.example.com/settings/key123"
-        chat = domain.chat_config()
+        chat = self.chat
         for button_text in ("⚙️", None, "test"):
             with self.subTest(button_text = button_text):
                 if button_text is None:
@@ -149,7 +144,7 @@ class WhatsAppBotSDKTest(TestCase):
                 self.assertEqual(self.messages.get(chat.chat_id, result.message_id), result)
 
     def test_store_api_response_creates_domain_message(self):
-        chat = domain.chat_config()
+        chat = self.chat
 
         result = self.sdk.send_text_message(chat, "test")
 

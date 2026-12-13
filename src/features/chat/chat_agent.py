@@ -14,15 +14,21 @@ from features.chat.message.formatted_chat_message import ATTACHMENT_PLACEHOLDER_
 from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.external_tool import ToolType
 from features.integrations import prompt_resolvers
-from features.integrations.integrations import resolve_agent_user, resolve_external_handle, resolve_private_chat_id
+from features.integrations.integrations import (
+    require_platform_chat,
+    resolve_agent_user,
+    resolve_external_handle,
+    resolve_private_chat_id,
+)
 from util import log
 from util.error_codes import (
     LLM_UNEXPECTED_RESPONSE,
+    MISSING_CHAT_CONTEXT,
     NOT_CHAT_MEMBER,
     TOOL_NOT_FOUND,
     UNEXPECTED_ERROR,
 )
-from util.errors import AuthorizationError, ExternalServiceError, InternalError, NotFoundError, ServiceError
+from util.errors import AuthorizationError, ConfigurationError, ExternalServiceError, InternalError, NotFoundError, ServiceError
 
 TMessage = TypeVar("TMessage", bound = BaseMessage)  # Generic message type
 TooledChatModel = Runnable[LanguageModelInput, BaseMessage]
@@ -54,32 +60,31 @@ class ChatAgent:
         configured_tool: ConfiguredTool | None,
         di: DI,
     ):
-        target_chat = di.require_invoker_chat()
-        chat_type = di.require_invoker_chat_type()
-        invoker_membership = di.chat_membership_service.get(di.invoker.id, target_chat.chat_id)
-        if invoker_membership is None:
-            raise AuthorizationError(f"User {di.invoker.id} is not a member of chat {target_chat.chat_id}", NOT_CHAT_MEMBER)
+        if di.context.origin is None or di.context.initiator is None:
+            raise ConfigurationError("An origin chat and initiator are required for the chat agent", MISSING_CHAT_CONTEXT)
+        if di.context.membership is None:
+            raise AuthorizationError(f"User {di.context.initiator.id} is not a member of chat {di.context.origin.chat_id}", NOT_CHAT_MEMBER)  # ruff: ignore[line-too-long]
 
         # initialize the basic properties
         self.__trigger_message_text = trigger_message_text
         self.__trigger_message_id = trigger_message_id
         self.__explicitly_addressed = explicitly_addressed
-        self.__max_iterations = invoker_membership.max_iterations
+        self.__max_iterations = di.context.membership.max_iterations
         self.__configured_tool = configured_tool
         self.__di = di
 
         # load the chat history
         past_messages = di.chat_message_repo.get_latest_by_chat(
-            chat_id = target_chat.chat_id,
-            limit = invoker_membership.max_chat_history_depth,
+            chat_id = di.context.origin.chat_id,
+            limit = di.context.membership.max_chat_history_depth,
             cutoff_sent_at = cutoff_sent_at,
             cutoff_ingestion_order = cutoff_ingestion_order,
         )
-        langchain_messages = [self.__map_to_langchain(di, message, chat_type) for message in past_messages][::-1]
+        langchain_messages = [self.__map_to_langchain(di, message, di.context.origin.chat_type) for message in past_messages][::-1]  # ruff: ignore[line-too-long]
         system_prompt = prompt_resolvers.chat(
-            invoker = di.invoker,
-            target_chat = target_chat,
-            invoker_membership = invoker_membership,
+            initiator = di.context.initiator,
+            origin = di.context.origin,
+            membership = di.context.membership,
             tools_list = str(di.llm_tool_library.tool_names),
         )
         self.__messages = [SystemMessage(system_prompt)]
@@ -105,12 +110,13 @@ class ChatAgent:
     def __route_error_to_user(self, error_text: str, emoji: str = "🤯") -> AIMessage:
         fallback = AIMessage(prompt_resolvers.simple_chat_error(error_text, emoji = emoji))
         try:
-            chat_type = self.__di.require_invoker_chat_type()
-            private_chat_id = resolve_private_chat_id(self.__di.invoker, chat_type)
-            if not private_chat_id:
+            platform_private_chat_id = resolve_private_chat_id(self.__di.context.initiator, self.__di.context.origin.chat_type)
+            if not platform_private_chat_id:
                 return fallback
-            self.__di.rollback_db_session()
-            self.__di.platform_bot_sdk().send_text_message(private_chat_id, str(fallback.content))
+            target_chat = require_platform_chat(platform_private_chat_id, self.__di.context.origin.chat_type, self.__di)
+            delivery_di = self.__di.with_target(chat = target_chat)
+            self.__di.release_context()
+            delivery_di.platform_bot_sdk().send_text_message(delivery_di.target.chat, str(fallback.content))
         except Exception as e:
             log.w("Failed to route error to private chat", e)
         return AIMessage("👎")
@@ -128,22 +134,22 @@ class ChatAgent:
         # handle user profile constraints next
         readiness_error: ServiceError | None = None
         try:
-            # this is intentionally outside of the 2nd try/catch block as it needs to roll back session
+            # release the transaction before handling readiness errors or starting model work
             # note that commands are processed already (sometimes free of charge) in the burst message handler
-            self.__di.spending_service.validate_message_delivery_pre_flight(self.__di.require_invoker_chat(), self.__di.invoker.id)  # ruff: ignore[line-too-long]
+            self.__di.spending_service.validate_message_delivery_pre_flight(self.__di.target.chat, self.__di.context.initiator.id)
             try:
-                self.__di.authorization_service.require_user_is_chat_ready(self.__di.invoker)
+                self.__di.authorization_service.require_user_is_chat_ready(self.__di.context.initiator)
             except ServiceError as e:
                 readiness_error = e
         finally:
-            self.__di.rollback_db_session()
+            self.__di.release_context()
 
         if readiness_error:
             return self.__route_error_to_user(str(readiness_error), emoji = readiness_error.emoji)
 
         # handle access control before doing any LLM processing
         if not self.__configured_tool:
-            log.w(f"No configured tool found for #{self.__di.invoker.id.hex}, skipping LLM processing")
+            log.w(f"No configured tool found for #{self.__di.context.initiator.id.hex}, skipping LLM processing")
             return self.__route_error_to_user("Not configured.")
 
         # prepare the LLM model and connected tools
@@ -266,31 +272,29 @@ class ChatAgent:
 
     def __is_dispatchable(self) -> bool:
         has_content = bool(self.__trigger_message_text.strip())
-        chat_type = self.__di.require_invoker_chat_type()
-        agent_user = resolve_agent_user(chat_type)
-        invoker_handle = resolve_external_handle(self.__di.invoker, chat_type)
-        agent_handle = resolve_external_handle(agent_user, chat_type)
-        is_not_recursive = invoker_handle != agent_handle
+        agent_user = resolve_agent_user(self.__di.context.origin.chat_type)
+        initiator_handle = resolve_external_handle(self.__di.context.initiator, self.__di.context.origin.chat_type)
+        agent_handle = resolve_external_handle(agent_user, self.__di.context.origin.chat_type)
+        is_not_recursive = initiator_handle != agent_handle
         return has_content and is_not_recursive
 
     def should_reply(self) -> bool:
-        invoker_chat = self.__di.require_invoker_chat()
-        if invoker_chat.reply_chance_percent == 100:
+        if self.__di.context.origin.reply_chance_percent == 100:
             should_reply_at_random = True
-        elif invoker_chat.reply_chance_percent == 0:
+        elif self.__di.context.origin.reply_chance_percent == 0:
             should_reply_at_random = False
         else:
-            should_reply_at_random = random.randint(0, 100) <= invoker_chat.reply_chance_percent
+            should_reply_at_random = random.randint(0, 100) <= self.__di.context.origin.reply_chance_percent
         should_reply = (
-            invoker_chat.is_private
+            self.__di.context.origin.is_private
             or self.__explicitly_addressed
             or should_reply_at_random
         )
         log.d(
             f"Reply decision: {'REPLYING' if should_reply else 'NOT REPLYING'}. Conditions:\n"
-            f"  · is_private_chat       = {invoker_chat.is_private}\n"
+            f"  · is_private_chat       = {self.__di.context.origin.is_private}\n"
             f"  · explicitly_addressed  = {self.__explicitly_addressed}\n"
             f"  · reply_at_random       = {should_reply_at_random}\n"
-            f"  · reply_chance          = {invoker_chat.reply_chance_percent}%",
+            f"  · reply_chance          = {self.__di.context.origin.reply_chance_percent}%",
         )
         return should_reply

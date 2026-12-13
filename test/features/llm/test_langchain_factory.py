@@ -18,8 +18,8 @@ from features.external_tools.external_tool_library import (
     CLAUDE_5_5_SONNET,
     GEMINI_4_HYDROGEN,
     GPT_6_1_TERRA,
-    GPT_6_2_ASTRA,
     GPT_6_2_SOL,
+    GPT_6_3_ASTRA,
     GPT_6_LUNA,
     SONAR,
 )
@@ -49,8 +49,7 @@ class LangchainModelBudgetTest(TestCase):
         user = di.user_repo.save(domain.user())
         chat = di.chat_config_repo.save(domain.chat_config())
         di.chat_membership_repo.save(domain.chat_membership(user_id = user.id, chat_id = chat.chat_id, max_output_tokens = 100))
-        di.inject_invoker_id(user.id.hex)
-        di.inject_invoker_chat_id(chat.chat_id.hex)
+        di = di.with_context(initiator = user, origin = chat)
 
         self.assertEqual(cast(ChatOpenAI, di.base_chat_langchain_model(tool)).max_tokens, 150)
 
@@ -74,7 +73,7 @@ class LangchainFactoryTest(TestCase):
         for tool, expected_effort in (
             (GPT_6_LUNA, "none"),
             (GPT_6_2_SOL, "low"),
-            (GPT_6_2_ASTRA, "low"),
+            (GPT_6_3_ASTRA, "low"),
             (GPT_6_1_TERRA, "none"),
         ):
             with self.subTest(tool = tool.id):
@@ -112,8 +111,8 @@ class LangchainFactoryTest(TestCase):
                 self.assertNotIn("temperature", result.model_fields_set)
                 self.assertIsNone(result.temperature)
 
-    def test_create_gpt_6_2_models_without_temperature(self):
-        for tool in (GPT_6_2_SOL, GPT_6_2_ASTRA):
+    def test_create_sol_and_astra_without_temperature(self):
+        for tool in (GPT_6_2_SOL, GPT_6_3_ASTRA):
             with self.subTest(tool = tool.id):
                 configured_tool = domain.configured_tool(definition = tool)
 

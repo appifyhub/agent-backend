@@ -112,7 +112,8 @@ class MessageBurstService:
                 ChatAgent.TOOL_TYPE,
                 default_tool_for(ChatAgent.TOOL_TYPE),
             )
-            chat_agent = self.__di.chat_agent(
+            di = self.__di.with_target(chat = resolved_domain_data.chat)
+            chat_agent = di.chat_agent(
                 trigger_message_text = resolved_domain_data.raw_message_text,
                 trigger_message_id = resolved_domain_data.message.message_id,
                 configured_tool = tool,
@@ -136,7 +137,7 @@ class MessageBurstService:
                         raise
                     can_process_command = self.__can_process_unfunded_command(resolved_domain_data)
                 finally:
-                    self.__di.rollback_db_session()
+                    self.__di.release_context()
                 if not can_process_command:
                     self.__react_to_message(resolved_domain_data, "👎")
                     return False
@@ -151,7 +152,7 @@ class MessageBurstService:
                 log.d("No LLM response needed (command handled or no reply required)")
                 return False
 
-            self.__di.rollback_db_session()
+            self.__di.release_context()
 
             # deliver the agent response through the current chat platform
             sent_messages: int = 0
@@ -168,7 +169,7 @@ class MessageBurstService:
                 for message in domain_messages:
                     should_notify_of_errors = True
                     self.__send_text_message(resolved_domain_data.chat, message.text)
-                    self.__di.rollback_db_session()
+                    self.__di.release_context()
                     sleep(0.1)
                     sent_messages += 1
 
@@ -184,12 +185,12 @@ class MessageBurstService:
             return True
         except Exception as e:
             if isinstance(e, ValidationError) and e.error_code == INSUFFICIENT_CREDITS:
-                self.__di.rollback_db_session()
+                self.__di.release_context()
                 self.__react_to_message(resolved_domain_data, "👎")
                 return False
             log.e("Failed to process message", e)
             if should_notify_of_errors:
-                self.__di.rollback_db_session()
+                self.__di.release_context()
                 self.__notify_of_errors(resolved_domain_data, e)
             return False
 
@@ -243,9 +244,10 @@ class MessageBurstService:
                 text = format_reaction_response(reaction),
             ),
         )
-        self.__di.rollback_db_session()
-        silent(self.__di.platform_bot_sdk().set_reaction)(
-            str(resolved_domain_data.chat.external_id),
+        self.__di.release_context()
+        delivery_di = self.__di.with_target(chat = resolved_domain_data.chat)
+        silent(delivery_di.platform_bot_sdk().set_reaction)(
+            delivery_di.target.chat,
             resolved_domain_data.message.message_id,
             reaction,
         )
@@ -275,20 +277,19 @@ class MessageBurstService:
         """Process a claimed burst with a session owned by this worker.
 
         The async coordinator stays sessionless while waiting. Each asyncio.to_thread
-        phase opens and closes its own session; cloning binds fresh repositories to it.
+        phase opens and closes its own session; with_session binds fresh repositories to it.
         """
         try:
             with self.__di.new_session() as db:
-                di = self.__di.clone(db = db)
+                di = self.__di.with_session(db)
                 service = di.message_burst_service
 
                 resolved_domain_data = service.load_claimed_message(claim)
                 if resolved_domain_data is None:
                     return False
 
-                di.inject_invoker(resolved_domain_data.author)
-                di.inject_invoker_chat(resolved_domain_data.chat)
-                return service.process_message(resolved_domain_data, claim = claim)
+                di = di.with_context(initiator = resolved_domain_data.author, origin = resolved_domain_data.chat)
+                return di.message_burst_service.process_message(resolved_domain_data, claim = claim)
         except Exception as e:
             log.e(f"Failed to process burst with {claim.message_count} messages", e)
             return False
@@ -330,17 +331,17 @@ class MessageBurstService:
         )
         for message in messages:
             self.__send_text_message(resolved_domain_data.chat, message.text)
-            self.__di.rollback_db_session()
+            self.__di.release_context()
             sleep(0.1)
         log.t("Replied with the error")
 
     def __claim(self, scheduled: ScheduledChatMessageBurst) -> ClaimedChatMessageBurst | None:
         with self.__di.new_session() as db:
-            claimed = self.__di.clone(db).chat_message_burst_repo.claim(scheduled)
+            claimed = self.__di.with_session(db).chat_message_burst_repo.claim(scheduled)
             if claimed is None:
                 log.w(f"Burst claim returned None for chat {scheduled.chat_id}, author {scheduled.author_id}, count {scheduled.message_count} — may be superseded or stuck")  # ruff: ignore[line-too-long]
             return claimed
 
     def __finalize(self, claimed: ClaimedChatMessageBurst) -> ScheduledChatMessageBurst | None:
         with self.__di.new_session() as db:
-            return self.__di.clone(db).chat_message_burst_repo.finalize(claimed)
+            return self.__di.with_session(db).chat_message_burst_repo.finalize(claimed)

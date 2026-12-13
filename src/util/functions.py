@@ -1,14 +1,14 @@
 import hashlib
 from pathlib import Path
 from typing import Any, Callable
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage, BaseMessage
 from pydantic import SecretStr
 
 from util import log
-from util.error_codes import EXTERNAL_EMPTY_RESPONSE, LLM_UNEXPECTED_RESPONSE
-from util.errors import ExternalServiceError
+from util.error_codes import EXTERNAL_EMPTY_RESPONSE, LLM_UNEXPECTED_RESPONSE, MALFORMED_CHAT_ID, MALFORMED_USER_ID
+from util.errors import ExternalServiceError, ValidationError
 
 
 def generate_short_uuid() -> str:
@@ -19,6 +19,20 @@ def generate_deterministic_short_uuid(seed: str) -> str:
     # noinspection InsecureHash
     hash_digest = hashlib.sha256(seed.encode()).hexdigest()
     return hash_digest[:8]
+
+
+def parse_chat_id(chat_id: str | UUID) -> UUID:
+    try:
+        return chat_id if isinstance(chat_id, UUID) else UUID(hex = chat_id)
+    except ValueError as e:
+        raise ValidationError(f"Malformed chat ID '{chat_id}'", MALFORMED_CHAT_ID) from e
+
+
+def parse_user_id(user_id: str | UUID) -> UUID:
+    try:
+        return user_id if isinstance(user_id, UUID) else UUID(hex = user_id)
+    except ValueError as e:
+        raise ValidationError(f"Malformed user ID '{user_id}'", MALFORMED_USER_ID) from e
 
 
 def silent(func: Callable[..., Any]) -> Callable[..., Any]:

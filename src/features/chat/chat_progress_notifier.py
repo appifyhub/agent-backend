@@ -36,12 +36,7 @@ class ChatProgressNotifier:
     __signal: Event
     __di: DI
 
-    def __init__(
-        self,
-        message_id: str,
-        di: DI,
-        auto_start: bool = False,
-    ):
+    def __init__(self, message_id: str, di: DI, auto_start: bool = False):
         self.__di = di
         self.__message_id = message_id
         self.__start_time = None
@@ -51,7 +46,7 @@ class ChatProgressNotifier:
         self.__thread = None
         self.__lock = Lock()
         self.__signal = Event()
-        resolved_timing = resolve_reaction_timing(self.__di.require_invoker_chat_type())
+        resolved_timing = resolve_reaction_timing(self.__di.target.chat.chat_type)
         if resolved_timing is None:
             self.__initial_delay_s = None
             self.__reaction_interval_s = None
@@ -99,7 +94,7 @@ class ChatProgressNotifier:
         # remove the stale reaction (sometimes fails due to API race condition but doesn't matter)
         try:
             platform_sdk = self.__di.platform_bot_sdk()
-            platform_sdk.set_reaction(str(self.__di.require_invoker_chat().external_id), self.__message_id, None)
+            platform_sdk.set_reaction(self.__di.target.chat, self.__message_id, None)
         except:  # noqa: E722
             pass
 
@@ -138,27 +133,23 @@ class ChatProgressNotifier:
     def __set_chat_action(self, action: Literal["typing", "upload_photo"]):
         log.t(f"Setting \"{action}\" action")
         try:
-            invoker_chat = self.__di.require_invoker_chat()
-            platform_sdk = self.__di.platform_bot_sdk()
-            platform_sdk.set_chat_action(str(invoker_chat.external_id), action)
+            self.__di.platform_bot_sdk().set_chat_action(self.__di.target.chat, action)
         except Exception as e:
             log.w(f"Failed to set \"{action}\" action", e)
 
     def __send_reaction(self):
         log.t("Time for a reaction update")
         try:
-            invoker_chat = self.__di.require_invoker_chat()
             # use platform-appropriate reactions
             available_reactions = self.__get_available_reactions()
             next_reaction = available_reactions[self.__next_reaction_index]
             self.__next_reaction_index = (self.__next_reaction_index + 1) % len(available_reactions)
-            platform_sdk = self.__di.platform_bot_sdk()
-            platform_sdk.set_reaction(str(invoker_chat.external_id), self.__message_id, next_reaction)
+            self.__di.platform_bot_sdk().set_reaction(self.__di.target.chat, self.__message_id, next_reaction)
         except Exception as e:
             log.w(f"Failed to send reaction: {e}")
 
     def __get_available_reactions(self) -> list[str]:
-        match self.__di.require_invoker_chat_type():
+        match self.__di.target.chat.chat_type:
             case ChatConfigDB.ChatType.telegram:
                 reactions = TELEGRAM_REACTIONS
             case ChatConfigDB.ChatType.whatsapp:

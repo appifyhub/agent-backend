@@ -43,9 +43,8 @@ def connect_as_the_route_does(
     hostname: str,
     os: str,
 ) -> CliAccessService.Connection:
-    owner = require_user_by_connect_key(connect_key, di.db)
-    owner_di = di.clone(invoker_id = owner.id.hex)
-    owner_di.inject_invoker(owner)
+    owner = require_user_by_connect_key(connect_key, di)
+    owner_di = di.with_context(initiator = owner)
     return owner_di.cli_access_service.connect(ttl_as_text, device_id, hostname, os)
 
 
@@ -76,7 +75,7 @@ class CliAccessServiceConnectTest(TestCase):
         return self.di.authorization_service.validate_user(self.owner.id)
 
     def __revoke_all(self) -> None:
-        self.di.clone(invoker_id = self.owner.id.hex).cli_access_service.revoke_all()
+        self.di.with_context(initiator = self.owner).cli_access_service.revoke_all()
 
     def test_connect_issues_a_token_for_the_owner(self):
         before = datetime.now(timezone.utc)
@@ -114,8 +113,7 @@ class CliAccessServiceConnectTest(TestCase):
         self.assertEqual(context.exception.error_code, CONNECT_KEY_NOT_FOUND)
 
     def test_connect_with_a_key_rotated_after_resolution_fails_and_changes_nothing(self):
-        stale_di = self.di.clone(invoker_id = self.owner.id.hex)
-        stale_di.inject_invoker(require_user_by_connect_key(self.owner.connect_key, self.di.db))
+        stale_di = self.di.with_context(initiator = require_user_by_connect_key(self.owner.connect_key, self.di))
         self.di.user_repo.update_locked(self.owner.id, lambda user: replace(user, connect_key = "ROTATED-KEY-0001"))
 
         with self.assertRaises(NotFoundError) as context:
@@ -218,7 +216,7 @@ class CliAccessServiceAlertTest(TestCase):
         self.owner = self.di.user_repo.save(stubs.domain.user())
         self.telegram = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
         self.whatsapp = cast(FakeWhatsAppBotAPI, self.di.whatsapp_bot_api)
-        self.di.inject_invoker(self.owner)
+        self.di = self.di.with_context(initiator = self.owner)
         tool = self.di.tool_choice_resolver.require_tool(ToolType.copywriting, default_tool_for(ToolType.copywriting))
         self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(tool))
         self.model.responses.append(stubs.external.ai_message(content = ALERT_TEXT))

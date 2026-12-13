@@ -348,22 +348,22 @@ platforms:
         self.assertEqual(self.di.usage_record_repo.get_by_user(payer.id), [])
 
     def test_paid_delivery_charges_payer_at_recipient_rate_without_maintenance_fee(self):
-        invoker = self.di.user_repo.save(
+        initiator = self.di.user_repo.save(
             stubs.domain.user(
                 id = uuid4(),
                 telegram_user_id = 987654321,
-                whatsapp_user_id = "invoker-whatsapp",
-                connect_key = "INVOKER-KEY",
+                whatsapp_user_id = "initiator-whatsapp",
+                connect_key = "INITIATOR-KEY",
                 credit_balance = 20.0,
             ),
         )
         self.addCleanup(setattr, config, "usage_maintenance_fee_credits", config.usage_maintenance_fee_credits)
         config.usage_maintenance_fee_credits = 2.0
 
-        self.di.clone(invoker_id = str(invoker.id)).spending_service.charge_for_message_delivery(self.chat, self.payer.id)
+        self.di.with_context(initiator = initiator).spending_service.charge_for_message_delivery(self.chat, self.payer.id)
 
         with self.di.new_session() as db:
-            fresh_di = self.di.clone(db = db)
+            fresh_di = self.di.with_session(db)
             records = fresh_di.usage_record_repo.get_by_user(self.payer.id)
             self.assertEqual([record.tool_purpose for record in records], [ToolType.message_delivery])
             record = records[0]
@@ -376,7 +376,7 @@ platforms:
             self.assertFalse(record.is_delivery_reconciled)
             self.assertAlmostEqual(fresh_di.user_repo.get(self.payer.id).credit_balance, 9.3)
             self.assertEqual(fresh_di.user_repo.get(self.recipient.id), self.recipient)
-            self.assertEqual(fresh_di.user_repo.get(invoker.id), invoker)
+            self.assertEqual(fresh_di.user_repo.get(initiator.id), initiator)
 
     def test_free_delivery_has_no_charge_or_usage_record(self):
         chat = stubs.domain.chat_config(

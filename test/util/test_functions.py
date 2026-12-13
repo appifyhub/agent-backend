@@ -1,9 +1,10 @@
 import unittest
+from uuid import UUID
 
 import stubs
 
-from util.error_codes import UNEXPECTED_ERROR
-from util.errors import ExternalServiceError, InternalError
+from util.error_codes import MALFORMED_CHAT_ID, MALFORMED_USER_ID, UNEXPECTED_ERROR
+from util.errors import ExternalServiceError, InternalError, ValidationError
 from util.functions import (
     extract_url_from_replicate_result,
     generate_deterministic_short_uuid,
@@ -13,7 +14,9 @@ from util.functions import (
     normalize_username,
     obfuscate_url,
     parse_ai_message_content,
+    parse_chat_id,
     parse_gumroad_form,
+    parse_user_id,
     silent,
 )
 
@@ -167,6 +170,22 @@ class FunctionsTest(unittest.TestCase):
         # Should be valid format
         self.assertEqual(len(result1), 8)
         self.assertRegex(result1, r"^[0-9a-f]{8}$")
+
+    def test_parse_user_and_chat_ids_accept_uuid_and_string_forms(self):
+        identifier = UUID("12345678-9abc-4def-8123-456789abcdef")
+        for parse in (parse_user_id, parse_chat_id):
+            with self.subTest(parser = parse.__name__):
+                self.assertIs(parse(identifier), identifier)
+                self.assertEqual(parse(identifier.hex), identifier)
+                self.assertEqual(parse(str(identifier)), identifier)
+
+    def test_parse_user_and_chat_ids_reject_malformed_input(self):
+        for parse, code in ((parse_user_id, MALFORMED_USER_ID), (parse_chat_id, MALFORMED_CHAT_ID)):
+            for value in ("bad-id", ""):
+                with self.subTest(parser = parse.__name__, value = value):
+                    with self.assertRaises(ValidationError) as context:
+                        parse(value)
+                    self.assertEqual(context.exception.error_code, code)
 
     def test_extract_url_from_replicate_result_list_with_file_output(self):
         prediction = stubs.external.replicate_prediction(output = [stubs.external.replicate_file_output()])

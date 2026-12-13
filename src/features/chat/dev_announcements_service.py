@@ -1,6 +1,5 @@
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from db.model.chat_config import ChatConfigDB
 from db.model.user import UserDB
 from di.di import DI
 from features.accounting.usage.decorators.chat_model_usage_tracking_decorator import ChatModelUsageTrackingDecorator
@@ -10,8 +9,15 @@ from features.external_tools.external_tool import ToolType
 from features.integrations import prompt_resolvers
 from features.integrations.integrations import lookup_user_by_handle, resolve_agent_user, resolve_external_id
 from util import log
-from util.error_codes import INSUFFICIENT_CREDITS, NO_PRIVATE_CHAT, NOT_DEVELOPER, TARGET_CHAT_NOT_FOUND, TARGET_USER_NOT_FOUND
-from util.errors import AuthorizationError, NotFoundError, ValidationError
+from util.error_codes import (
+    INSUFFICIENT_CREDITS,
+    MISSING_CHAT_CONTEXT,
+    NO_PRIVATE_CHAT,
+    NOT_DEVELOPER,
+    TARGET_CHAT_NOT_FOUND,
+    TARGET_USER_NOT_FOUND,
+)
+from util.errors import AuthorizationError, ConfigurationError, NotFoundError, ValidationError
 from util.functions import parse_ai_message_content
 
 
@@ -38,28 +44,29 @@ class DevAnnouncementsService:
         self.__copywriter = di.chat_langchain_model(configured_tool)
 
     def __validate(self, target_handle: str | None):
-        log.t("Validating invoker permissions")
-        if self.__di.invoker.group < UserDB.Group.developer:
-            raise AuthorizationError(f"Invoker '{self.__di.invoker.id.hex}' is not a developer", NOT_DEVELOPER)
+        log.t("Validating initiator permissions")
+        if self.__di.context.initiator.group < UserDB.Group.developer:
+            raise AuthorizationError(f"Initiator '{self.__di.context.initiator.id.hex}' is not a developer", NOT_DEVELOPER)
+        if self.__di.context.origin is None:
+            raise ConfigurationError("An origin chat is required for developer announcements", MISSING_CHAT_CONTEXT)
 
-        chat_type: ChatConfigDB.ChatType | None = self.__di.invoker_chat_type
-        log.t(f"Validating target user data of {chat_type.value if chat_type else '<no_platform>'}/'@{target_handle}'")
-        if target_handle and chat_type:
-            target_user = lookup_user_by_handle(target_handle, chat_type, self.__di.user_repo)
+        log.t(f"Validating target user data of {self.__di.context.origin.chat_type.value}/'@{target_handle}'")
+        if target_handle:
+            target_user = lookup_user_by_handle(target_handle, self.__di.context.origin.chat_type, self.__di.user_repo)
             if not target_user:
                 raise NotFoundError(f"Target user '{target_handle}' not found", TARGET_USER_NOT_FOUND)
 
             # check if user has external ID for the current platform
-            external_id = resolve_external_id(target_user, chat_type) or ""
+            external_id = resolve_external_id(target_user, self.__di.context.origin.chat_type) or ""
             if not external_id:
-                raise AuthorizationError(f"Target user '{target_handle}' has no external ID for {chat_type.value}", NO_PRIVATE_CHAT)  # noqa: E501
+                raise AuthorizationError(f"Target user '{target_handle}' has no external ID for {self.__di.context.origin.chat_type.value}", NO_PRIVATE_CHAT)  # ruff: ignore[line-too-long]
 
-            self.__target_chat = self.__di.chat_config_repo.get_by_external_identifiers(external_id, chat_type)
+            self.__target_chat = self.__di.chat_config_repo.get_by_external_identifiers(external_id, self.__di.context.origin.chat_type)  # ruff: ignore[line-too-long]
             if not self.__target_chat:
                 raise NotFoundError(f"Target chat '{external_id}' not found", TARGET_CHAT_NOT_FOUND)
 
     def execute(self) -> dict:
-        log.t(f"Executing announcement from {self.__di.invoker.id.hex}")
+        log.t(f"Executing announcement from {self.__di.context.initiator.id.hex}")
         target_chats: list[ChatConfig]
         if self.__target_chat:
             log.t(f"  Target chat: {self.__target_chat.chat_id}")
@@ -67,15 +74,14 @@ class DevAnnouncementsService:
         else:
             log.t("  Targeting all chats")
             # we compare external IDs because user objects contain only those
-            chat_type = self.__di.require_invoker_chat_type()
-            invoker_external_id = resolve_external_id(self.__di.invoker, chat_type) or ""
-            agent_user = resolve_agent_user(chat_type)
-            bot_external_id = resolve_external_id(agent_user, chat_type) or ""
+            initiator_external_id = resolve_external_id(self.__di.context.initiator, self.__di.context.origin.chat_type) or ""
+            agent_user = resolve_agent_user(self.__di.context.origin.chat_type)
+            bot_external_id = resolve_external_id(agent_user, self.__di.context.origin.chat_type) or ""
             target_chats_all = self.__di.chat_config_repo.get_all(limit = 2048)
             target_chats = [
                 chat
                 for chat in target_chats_all
-                if chat.external_id not in [bot_external_id, invoker_external_id]
+                if chat.external_id not in [bot_external_id, initiator_external_id]
             ]
 
         summaries_created: int = 0
@@ -85,8 +91,8 @@ class DevAnnouncementsService:
         translations = self.__di.translations_cache
         for chat in target_chats:
             try:
-                scoped_di = self.__di.clone(invoker_chat_id = chat.chat_id.hex)
-                scoped_di.spending_service.validate_message_delivery_pre_flight(chat, scoped_di.invoker.id)
+                scoped_di = self.__di.with_target(chat = chat)
+                scoped_di.spending_service.validate_message_delivery_pre_flight(chat, scoped_di.context.initiator.id)
                 summary = translations.get(chat.language_name, chat.language_iso_code)
                 if not summary:
                     system_prompt = prompt_resolvers.copywriting_system_announcement(chat.chat_type, chat)
@@ -95,7 +101,7 @@ class DevAnnouncementsService:
                     content = parse_ai_message_content(answer)
                     summary = translations.save(content, chat.language_name, chat.language_iso_code)
                     summaries_created += 1
-                scoped_di.platform_bot_sdk().send_text_message(int(chat.external_id or "-1"), summary)
+                scoped_di.platform_bot_sdk().send_text_message(scoped_di.target.chat, summary)
                 chats_notified += 1
             except Exception as e:
                 if isinstance(e, ValidationError) and e.error_code == INSUFFICIENT_CREDITS:

@@ -68,7 +68,7 @@ class DocumentSearch:
                 search_results = "<No results>"
 
             log.t("Invoking copywriter on search results")
-            system_prompt = prompt_resolvers.document_search_and_response(self.__additional_context, self.__di.invoker_chat)
+            system_prompt = prompt_resolvers.document_search_and_response(self.__additional_context, self.__di.context.origin)
             copywriter_messages = [SystemMessage(system_prompt), HumanMessage(search_results)]
             answer = self.__copywriter.invoke(copywriter_messages)
             content = parse_ai_message_content(answer)

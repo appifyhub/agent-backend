@@ -45,7 +45,7 @@ class AIWebSearch:
             raise ConfigurationError(f"Unsupported search provider: '{provider.name}'", UNSUPPORTED_PROVIDER)
 
     def __search_with_perplexity(self) -> AIMessage:
-        system_prompt = prompt_resolvers.sentient_web_search(self.__di.invoker_chat)
+        system_prompt = prompt_resolvers.sentient_web_search(self.__di.context.origin)
         messages = [SystemMessage(system_prompt), HumanMessage(self.__search_query)]
         model = self.__di.perplexity_search_model(self.__configured_tool).bind_tools([{"type": "web_search"}])
         response = model.invoke(messages)
@@ -85,7 +85,7 @@ class AIWebSearch:
         return AIMessage(content = content)
 
     def __search_with_xai(self) -> AIMessage:
-        system_prompt = prompt_resolvers.sentient_web_search(self.__di.invoker_chat)
+        system_prompt = prompt_resolvers.sentient_web_search(self.__di.context.origin)
         client = self.__di.x_ai_client(self.__configured_tool, config.web_timeout_s * 6)
         chat = client.chat.create(
             model = self.__configured_tool.definition.id,

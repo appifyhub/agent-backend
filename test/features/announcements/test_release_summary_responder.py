@@ -21,6 +21,7 @@ from features.announcements.release_summary_responder import (
 )
 from features.external_tools.external_tool import ToolType
 from features.external_tools.intelligence_presets import default_tool_for
+from features.integrations.integration_config import BACKGROUND_AGENT
 from util.config import config
 from util.error_codes import UNEXPECTED_ERROR
 from util.errors import ExternalServiceError
@@ -37,7 +38,8 @@ class ReleaseSummaryResponderTest(TestCase):
         self.addCleanup(setattr, config, "version", config.version)
         config.version = "1.0.1"
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(self.di.user_repo.save(stubs.domain.user()))
+        agent = self.di.user_repo.save(stubs.domain.user(id = BACKGROUND_AGENT.id))
+        self.di = self.di.with_context(initiator = agent)
         tool = self.di.tool_choice_resolver.require_tool(ToolType.copywriting, default_tool_for(ToolType.copywriting))
         self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(tool))
         self.bot = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
@@ -137,7 +139,7 @@ class ReleaseSummaryResponderTest(TestCase):
         self.di.chat_config_repo.save(stubs.domain.chat_config(
             external_id = "123", release_notifications = ChatConfigDB.ReleaseNotifications.all,
         ))
-        self.di.chat_config_repo.save(stubs.domain.chat_config(
+        spanish = self.di.chat_config_repo.save(stubs.domain.chat_config(
             chat_id = uuid4(), external_id = "456", language_name = "Spanish", language_iso_code = "es",
             release_notifications = ChatConfigDB.ReleaseNotifications.all,
         ))
@@ -152,9 +154,11 @@ class ReleaseSummaryResponderTest(TestCase):
         self.assertEqual(result["summaries_created"], 2)
         self.assertEqual([message["text"] for message in self.bot.get_sent_messages("123")], ["English summary"])
         self.assertEqual([message["text"] for message in self.bot.get_sent_messages("456")], ["Spanish summary"])
+        records = self.di.usage_record_repo.get_by_user(BACKGROUND_AGENT.id, purpose = ToolType.copywriting.value)
+        self.assertCountEqual([record.chat_id for record in records], [None, spanish.chat_id])
 
     def test_unfunded_whatsapp_subscription_is_not_notified(self):
-        payer = self.di.user_repo.save(replace(self.di.invoker, credit_balance = 0.0))
+        payer = self.di.user_repo.save(replace(self.di.context.initiator, credit_balance = 0.0))
         recipient = self.di.user_repo.save(stubs.domain.user(
             id = uuid4(),
             telegram_user_id = None,
@@ -173,7 +177,7 @@ class ReleaseSummaryResponderTest(TestCase):
             chat_id = chat.chat_id,
             user_id = recipient.id,
         ))
-        self.di.inject_invoker(payer)
+        self.di = self.di.with_context(initiator = payer)
         self.model.responses.append(stubs.external.ai_message(content = "Default summary"))
 
         with patch("features.announcements.release_summary_responder.log.w") as warning_log:

@@ -37,15 +37,15 @@ class DevAnnouncementsServiceTest(TestCase):
         self.api = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
         self.chats = self.di.chat_config_repo
         self.users = self.di.user_repo
-        self.di.inject_invoker(self.users.save(domain.user(
+        developer = self.users.save(domain.user(
             telegram_user_id = 100,
             telegram_chat_id = "100",
             group = UserDB.Group.developer,
             whatsapp_user_id = "whatsapp-developer",
             whatsapp_phone_number = "+15559876543",
             connect_key = "DEVR-USER-0001",
-        )))
-        self.di.inject_invoker_chat(domain.chat_config())
+        ))
+        self.di = self.di.with_context(initiator = developer, origin = domain.chat_config(chat_id = uuid4(), external_id = "100"))
 
     def test_init_success(self):
         service = self.di.dev_announcements_service("Test announcement", None, self.tool)
@@ -57,7 +57,7 @@ class DevAnnouncementsServiceTest(TestCase):
             self.di.dev_announcements_service("Test announcement", "missing", self.tool)
 
     def test_init_user_not_developer(self):
-        self.di.inject_invoker(replace(self.di.invoker, group = UserDB.Group.standard))
+        self.di = self.di.with_context(initiator = replace(self.di.context.initiator, group = UserDB.Group.standard))
 
         with self.assertRaises(AuthorizationError):
             self.di.dev_announcements_service("Test announcement", None, self.tool)
@@ -151,8 +151,8 @@ class DevAnnouncementsServiceTest(TestCase):
 
         self.assertIn("Target chat '12345' not found", str(context.exception))
 
-    def test_execute_excludes_invoker_and_agent_chats(self):
-        chat_type = self.di.require_invoker_chat_type()
+    def test_execute_excludes_initiator_and_agent_chats(self):
+        chat_type = self.di.context.origin.chat_type
         agent_id = resolve_external_id(resolve_agent_user(chat_type), chat_type)
         self.chats.save(domain.chat_config(chat_id = uuid4(), external_id = "100"))
         self.chats.save(domain.chat_config(chat_id = uuid4(), external_id = agent_id))
@@ -165,7 +165,7 @@ class DevAnnouncementsServiceTest(TestCase):
 
     def test_unfunded_whatsapp_target_is_not_generated_or_notified(self):
         developer = self.users.save(replace(
-            self.di.invoker,
+            self.di.context.initiator,
             credit_balance = 0.0,
             whatsapp_user_id = "15551234566",
         ))
@@ -187,12 +187,12 @@ class DevAnnouncementsServiceTest(TestCase):
             chat_id = chat.chat_id,
             user_id = target.id,
         ))
-        self.di.inject_invoker(developer)
-        self.di.inject_invoker_chat(self.chats.save(domain.chat_config(
+        origin = self.chats.save(domain.chat_config(
             chat_id = uuid4(),
             chat_type = ChatConfigDB.ChatType.whatsapp,
             external_id = developer.whatsapp_user_id,
-        )))
+        ))
+        self.di = self.di.with_context(initiator = developer, origin = origin)
         service = self.di.dev_announcements_service(
             "Service update",
             "15551234567",

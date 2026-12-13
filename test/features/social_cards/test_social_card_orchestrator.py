@@ -48,8 +48,10 @@ class SocialCardOrchestratorTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(self.di.user_repo.save(stubs.domain.user()))
-        self.di.inject_invoker_chat(self.di.chat_config_repo.save(stubs.domain.chat_config(external_id = "123")))
+        user = self.di.user_repo.save(stubs.domain.user())
+        chat = self.di.chat_config_repo.save(stubs.domain.chat_config(external_id = "123"))
+        self.di.chat_membership_repo.save(stubs.domain.chat_membership(user_id = user.id, chat_id = chat.chat_id))
+        self.di = self.di.with_context(initiator = user, origin = chat).with_target(chat = chat)
         self.http = cast(FakeHTTPClient, self.di.http_client())
         self.bot = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
         self.shortener = cast(FakeUrlShortener, self.di.url_shortener(self.post_url))

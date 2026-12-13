@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: The Agent's user-facing API
   description: The user-facing parts of The Agent's API service (excluding system-level endpoints, chat completion, maintenance endpoints, etc.)
-  version: 5.45.0
+  version: 5.46.0
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -203,8 +203,8 @@ paths:
 
   /settings/chats:
     get:
-      summary: Get all chats for the invoker
-      description: Retrieve all private and group chats where the invoker has a membership record; admin chats are discovered and their membership is refreshed
+      summary: Get all chats for the authenticated user
+      description: Retrieve all private and group chats where the authenticated user has a membership record; admin chats are discovered and their membership is refreshed
       operationId: getChats
       tags: [Chats]
       responses:
@@ -228,7 +228,7 @@ paths:
   /settings/chats/{chat_id}:
     get:
       summary: Get chat settings
-      description: Retrieve settings for a specific chat; creates a membership row with false defaults if the invoker has no existing row
+      description: Retrieve settings for a specific chat; creates a membership row with false defaults if the authenticated user has no existing row
       operationId: getChatSettings
       tags: [Chats]
       parameters:

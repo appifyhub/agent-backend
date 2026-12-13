@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 
 from db.model.chat_config import ChatConfigDB
 from di.di import DI
+from di.execution_context import AuthContext, InteractionClient, InteractionContext, InteractionType
 from features.chat.command_processor import is_known_command
 from features.chat.message_burst import ScheduledChatMessageBurst
 from features.chat.whatsapp.model.status import MessageStatus
@@ -23,31 +24,27 @@ class _IngressOutcome:
     processed: bool = False
 
 
-async def respond_to_update(update: Update) -> bool:
-    outcome = await asyncio.to_thread(_ingest_update, update)
+async def respond_to_update(update: Update, auth: AuthContext | None) -> bool:
+    di = DI(context = InteractionContext(mode = InteractionType.direct, client = InteractionClient.whatsapp, auth = auth))
+    outcome = await asyncio.to_thread(__ingest_update, update, di)
     if not outcome.scheduled_bursts:
         return outcome.processed
 
     async def _guarded(scheduled: ScheduledChatMessageBurst) -> bool:
         async with _BURST_SEMAPHORE:
-            return await _process_scheduled_burst(scheduled)
+            chat_di = di.with_context(mode = InteractionType.chat)
+            return await chat_di.message_burst_service.process_after_quiet_period(scheduled = scheduled)
 
     results = await asyncio.gather(*(_guarded(scheduled) for scheduled in outcome.scheduled_bursts))
     return outcome.processed or any(results)
 
 
-async def _process_scheduled_burst(scheduled: ScheduledChatMessageBurst) -> bool:
-    di = DI(invoker_id = scheduled.author_id.hex, invoker_chat_id = scheduled.chat_id.hex)
-    return await di.message_burst_service.process_after_quiet_period(scheduled = scheduled)
-
-
-def _ingest_update(update: Update) -> _IngressOutcome:
+def __ingest_update(update: Update, di: DI) -> _IngressOutcome:
     if config.log_whatsapp_update:
         log.t(f"Received a WhatsApp update: `{update}`")
 
-    di = DI()
     with di.new_session() as db:
-        di.inject_db_session(db)
+        di = di.with_session(db)
         try:
             processed = False
 
@@ -72,15 +69,14 @@ def _ingest_update(update: Update) -> _IngressOutcome:
                     log.d("Not responding to WhatsApp message without author")
                     continue
 
-                di.inject_invoker(resolved_domain_data.author)
-                di.inject_invoker_chat(resolved_domain_data.chat)
                 agent_handle = resolve_external_handle(
                     resolve_agent_user(resolved_domain_data.chat.chat_type),
                     resolved_domain_data.chat.chat_type,
                 )
                 if is_known_command(resolved_domain_data.raw_message_text, agent_handle):
+                    message_di = di.with_context(mode = InteractionType.chat, initiator = resolved_domain_data.author, origin = resolved_domain_data.chat)  # ruff: ignore[line-too-long]
                     processed = (
-                        di.message_burst_service.process_message(
+                        message_di.message_burst_service.process_message(
                             resolved_domain_data,
                             command_only = True,
                         )

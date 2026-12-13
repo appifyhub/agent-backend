@@ -24,8 +24,8 @@ from features.users.user import User
 from features.videos.video_file_utils import prepare_remote_video_files
 from util import log
 from util.config import config
-from util.error_codes import CHAT_CONFIG_NOT_FOUND, MEDIA_DOWNLOAD_FAILED, UNSUPPORTED_CHAT_TYPE
-from util.errors import ConfigurationError, ExternalServiceError, NotFoundError
+from util.error_codes import MEDIA_DOWNLOAD_FAILED, UNSUPPORTED_CHAT_TYPE
+from util.errors import ConfigurationError, ExternalServiceError
 from util.functions import delete_file_safe
 
 
@@ -42,155 +42,120 @@ class PlatformBotSDK:
     def __init__(self, di: DI):
         self.__di = di
 
-    def send_text_message(
-        self,
-        chat_id: int | str,
-        text: str,
-    ) -> ChatMessage:
-        chat_type = self.__di.require_invoker_chat_type()
-        chat_config = self.__require_chat_config(chat_id, chat_type)
-
-        match chat_type:
+    def send_text_message(self, target_chat: ChatConfig, text: str) -> ChatMessage:
+        match target_chat.chat_type:
             case ChatConfigDB.ChatType.telegram:
-                return self.__di.telegram_bot_sdk.send_text_message(chat_config, text)
+                return self.__di.telegram_bot_sdk.send_text_message(target_chat, text)
             case ChatConfigDB.ChatType.whatsapp:
-                return self.__di.whatsapp_bot_sdk.send_text_message(chat_config, text)
+                return self.__di.whatsapp_bot_sdk.send_text_message(target_chat, text)
             case _:
-                raise ConfigurationError(f"Unsupported chat type: {chat_type}", UNSUPPORTED_CHAT_TYPE)
+                raise ConfigurationError(f"Unsupported chat type: {target_chat.chat_type}", UNSUPPORTED_CHAT_TYPE)
 
-    def send_photo(self, chat_id: int | str, photo_url: str, caption: str | None = None) -> ChatMessage:
-        chat_type = self.__di.require_invoker_chat_type()
-        chat_config = self.__require_chat_config(chat_id, chat_type)
-        attachment = self.prepare_outgoing_static_attachment(chat_config, photo_url, should_add_png_background = True)
+    def send_photo(self, target_chat: ChatConfig, photo_url: str, caption: str | None = None) -> ChatMessage:
+        attachment = self.prepare_outgoing_static_attachment(target_chat, photo_url, should_add_png_background = True)
 
-        match chat_type:
+        match target_chat.chat_type:
             case ChatConfigDB.ChatType.telegram:
-                return self.__di.telegram_bot_sdk.send_photo(chat_config, attachment, caption)
+                return self.__di.telegram_bot_sdk.send_photo(target_chat, attachment, caption)
             case ChatConfigDB.ChatType.whatsapp:
-                return self.__di.whatsapp_bot_sdk.send_photo(chat_config, attachment, caption)
+                return self.__di.whatsapp_bot_sdk.send_photo(target_chat, attachment, caption)
             case _:
-                raise ConfigurationError(f"Unsupported chat type: {chat_type}", UNSUPPORTED_CHAT_TYPE)
+                raise ConfigurationError(f"Unsupported chat type: {target_chat.chat_type}", UNSUPPORTED_CHAT_TYPE)
 
-    def smart_send_photo(
-        self,
-        media_mode: ChatConfigDB.MediaMode,
-        chat_id: int | str,
-        photo_url: str,
-        caption: str | None = None,
-        thumbnail: str | None = None,
-    ) -> ChatMessage:
-        match media_mode:
+    def smart_send_photo(self, target_chat: ChatConfig, photo_url: str, caption: str | None = None, thumbnail: str | None = None) -> ChatMessage:  # ruff: ignore[line-too-long]
+        match target_chat.media_mode:
             case ChatConfigDB.MediaMode.photo:
                 try:
-                    return self.send_photo(chat_id, photo_url, caption)
+                    return self.send_photo(target_chat, photo_url, caption)
                 except Exception as e:
                     log.e("Failed to send photo, falling back to document", e)
-                    return self.send_document(chat_id, photo_url, caption, thumbnail = thumbnail)
+                    return self.send_document(target_chat, photo_url, caption, thumbnail = thumbnail)
             case ChatConfigDB.MediaMode.file:
-                return self.send_document(chat_id, photo_url, caption, thumbnail = thumbnail)
+                return self.send_document(target_chat, photo_url, caption, thumbnail = thumbnail)
             case ChatConfigDB.MediaMode.all:
                 try:
-                    self.send_photo(chat_id, photo_url, caption)
+                    self.send_photo(target_chat, photo_url, caption)
                 except Exception as e:
                     log.e("Failed to send photo in 'all' mode, continuing with document", e)
-                return self.send_document(chat_id, photo_url, caption, thumbnail = thumbnail)
+                return self.send_document(target_chat, photo_url, caption, thumbnail = thumbnail)
 
-    def send_document(
-        self,
-        chat_id: int | str,
-        document_url: str,
-        caption: str | None = None,
-        thumbnail: str | None = None,
-    ) -> ChatMessage:
-        chat_type = self.__di.require_invoker_chat_type()
-        chat_config = self.__require_chat_config(chat_id, chat_type)
-
-        attachment = self.prepare_outgoing_static_attachment(chat_config, document_url, should_resize = False)
+    def send_document(self, target_chat: ChatConfig, document_url: str, caption: str | None = None, thumbnail: str | None = None) -> ChatMessage:  # ruff: ignore[line-too-long]
+        attachment = self.prepare_outgoing_static_attachment(target_chat, document_url, should_resize = False)
         thumbnail_url: str | None = None
         if thumbnail:
-            thumbnail_attachment = self.prepare_outgoing_static_attachment(chat_config, thumbnail)
+            thumbnail_attachment = self.prepare_outgoing_static_attachment(target_chat, thumbnail)
             thumbnail_url = self.__di.chat_attachment_service.create_public_url(thumbnail_attachment).url
 
-        match chat_type:
+        match target_chat.chat_type:
             case ChatConfigDB.ChatType.telegram:
                 return self.__di.telegram_bot_sdk.send_document(
-                    chat_config = chat_config,
+                    chat_config = target_chat,
                     attachment = attachment,
                     thumbnail = thumbnail_url,
                     caption = caption,
                 )
             case ChatConfigDB.ChatType.whatsapp:
                 return self.__di.whatsapp_bot_sdk.send_document(
-                    chat_config = chat_config,
+                    chat_config = target_chat,
                     attachment = attachment,
                     caption = caption,
                 )
             case _:
-                raise ConfigurationError(f"Unsupported chat type: {chat_type}", UNSUPPORTED_CHAT_TYPE)
+                raise ConfigurationError(f"Unsupported chat type: {target_chat.chat_type}", UNSUPPORTED_CHAT_TYPE)
 
-    def send_video(self, chat_id: int | str, video_url: str, caption: str | None = None) -> ChatMessage:
-        chat_type = self.__di.require_invoker_chat_type()
-        chat_config = self.__require_chat_config(chat_id, chat_type)
-        attachment = self.prepare_outgoing_video_attachment(chat_config, video_url)
-        match chat_type:
+    def send_video(self, target_chat: ChatConfig, video_url: str, caption: str | None = None) -> ChatMessage:
+        attachment = self.prepare_outgoing_video_attachment(target_chat, video_url)
+        match target_chat.chat_type:
             case ChatConfigDB.ChatType.telegram:
-                return self.__di.telegram_bot_sdk.send_video(chat_config, attachment, caption)
+                return self.__di.telegram_bot_sdk.send_video(target_chat, attachment, caption)
             case ChatConfigDB.ChatType.whatsapp:
-                return self.__di.whatsapp_bot_sdk.send_video(chat_config, attachment, caption)
+                return self.__di.whatsapp_bot_sdk.send_video(target_chat, attachment, caption)
             case _:
-                raise ConfigurationError(f"Unsupported chat type: {chat_type}", UNSUPPORTED_CHAT_TYPE)
+                raise ConfigurationError(f"Unsupported chat type: {target_chat.chat_type}", UNSUPPORTED_CHAT_TYPE)
 
-    def smart_send_video(
-        self,
-        media_mode: ChatConfigDB.MediaMode,
-        chat_id: int | str,
-        video_url: str,
-        caption: str | None = None,
-    ) -> ChatMessage:
-        match media_mode:
+    def smart_send_video(self, target_chat: ChatConfig, video_url: str, caption: str | None = None) -> ChatMessage:
+        match target_chat.media_mode:
             case ChatConfigDB.MediaMode.photo:
                 try:
-                    return self.send_video(chat_id, video_url, caption)
+                    return self.send_video(target_chat, video_url, caption)
                 except Exception as e:
                     log.e("Failed to send video, falling back to document", e)
-                    return self.send_document(chat_id, video_url, caption)
+                    return self.send_document(target_chat, video_url, caption)
             case ChatConfigDB.MediaMode.file:
-                return self.send_document(chat_id, video_url, caption)
+                return self.send_document(target_chat, video_url, caption)
             case ChatConfigDB.MediaMode.all:
                 try:
-                    self.send_video(chat_id, video_url, caption)
+                    self.send_video(target_chat, video_url, caption)
                 except Exception as e:
                     log.e("Failed to send video in 'all' mode, continuing with document", e)
-                return self.send_document(chat_id, video_url, caption)
+                return self.send_document(target_chat, video_url, caption)
 
-    def send_button_link(self, chat_id: int | str, link_url: str, button_text: str = "⚙️") -> ChatMessage:
-        chat_type = self.__di.require_invoker_chat_type()
-        chat_config = self.__require_chat_config(chat_id, chat_type)
-        match chat_type:
+    def send_button_link(self, target_chat: ChatConfig, link_url: str, button_text: str = "⚙️") -> ChatMessage:
+        match target_chat.chat_type:
             case ChatConfigDB.ChatType.telegram:
-                return self.__di.telegram_bot_sdk.send_button_link(chat_config, link_url, button_text)
+                return self.__di.telegram_bot_sdk.send_button_link(target_chat, link_url, button_text)
             case ChatConfigDB.ChatType.whatsapp:
-                return self.__di.whatsapp_bot_sdk.send_button_link(chat_config, link_url, button_text)
+                return self.__di.whatsapp_bot_sdk.send_button_link(target_chat, link_url, button_text)
             case _:
-                raise ConfigurationError(f"Unsupported chat type: {chat_type}", UNSUPPORTED_CHAT_TYPE)
+                raise ConfigurationError(f"Unsupported chat type: {target_chat.chat_type}", UNSUPPORTED_CHAT_TYPE)
 
-    def set_reaction(self, chat_id: int | str, message_id: int | str, reaction: str | None) -> None:
-        match self.__di.require_invoker_chat_type():
+    def set_reaction(self, target_chat: ChatConfig, message_id: int | str, reaction: str | None) -> None:
+        match target_chat.chat_type:
             case ChatConfigDB.ChatType.telegram:
-                self.__di.telegram_bot_sdk.set_reaction(chat_id, message_id, reaction)
+                self.__di.telegram_bot_sdk.set_reaction(target_chat, message_id, reaction)
             case ChatConfigDB.ChatType.whatsapp:
-                self.__di.whatsapp_bot_sdk.set_reaction(chat_id, message_id, reaction)
+                self.__di.whatsapp_bot_sdk.set_reaction(target_chat, message_id, reaction)
             case _:
-                raise ConfigurationError(f"Unsupported chat type: {self.__di.require_invoker_chat_type()}", UNSUPPORTED_CHAT_TYPE)
+                raise ConfigurationError(f"Unsupported chat type: {target_chat.chat_type}", UNSUPPORTED_CHAT_TYPE)
 
-    def set_chat_action(self, chat_id: int | str, action: Literal["typing", "upload_photo", "upload_video"]) -> None:
-        match self.__di.require_invoker_chat_type():
+    def set_chat_action(self, target_chat: ChatConfig, action: Literal["typing", "upload_photo", "upload_video"]) -> None:
+        match target_chat.chat_type:
             case ChatConfigDB.ChatType.telegram:
-                self.__di.telegram_bot_sdk.set_chat_action(chat_id, action)
+                self.__di.telegram_bot_sdk.set_chat_action(target_chat, action)
             case ChatConfigDB.ChatType.whatsapp:
                 pass  # WhatsApp doesn't support chat actions
             case _:
-                raise ConfigurationError(f"Unsupported chat type: {self.__di.require_invoker_chat_type()}", UNSUPPORTED_CHAT_TYPE)
+                raise ConfigurationError(f"Unsupported chat type: {target_chat.chat_type}", UNSUPPORTED_CHAT_TYPE)
 
     def resolve_chat_access(self, chat: ChatConfig, user: User) -> ChatAccess | None:
         if is_own_chat(chat, user):
@@ -224,7 +189,7 @@ class PlatformBotSDK:
         # first, we find the max size for photos
         max_size_bytes: int | None = None
         if should_resize:
-            chat_type = self.__di.require_invoker_chat_type()
+            chat_type = chat_config.chat_type
             match chat_type:
                 case ChatConfigDB.ChatType.telegram:
                     max_size_bytes = TELEGRAM_MAX_PHOTO_SIZE_BYTES
@@ -263,7 +228,7 @@ class PlatformBotSDK:
             attachment = self.__di.chat_attachment_service.save(
                 attachment = ChatAttachment(
                     chat_id = chat_config.chat_id,
-                    uploader_user_id = self.__di.invoker.id,
+                    uploader_user_id = self.__di.context.initiator.id,
                     mime_type = response_mime_type,
                 ),
                 file_path = resized_path,
@@ -277,20 +242,19 @@ class PlatformBotSDK:
             delete_file_safe(resized_path)
 
     def prepare_outgoing_video_attachment(self, chat_config: ChatConfig, public_url: str) -> ChatAttachment:
-        chat_type = self.__di.require_invoker_chat_type()
-        match chat_type:
+        match chat_config.chat_type:
             case ChatConfigDB.ChatType.telegram:
                 max_size_bytes = TELEGRAM_MAX_VIDEO_SIZE_BYTES
             case ChatConfigDB.ChatType.whatsapp:
                 max_size_bytes = WHATSAPP_MAX_VIDEO_SIZE_BYTES
             case _:
-                raise ConfigurationError(f"Unsupported chat type: {chat_type}", UNSUPPORTED_CHAT_TYPE)
+                raise ConfigurationError(f"Unsupported chat type: {chat_config.chat_type}", UNSUPPORTED_CHAT_TYPE)
 
         with prepare_remote_video_files(public_url, max_size_bytes = max_size_bytes) as (_, prepared_path, prepared_metadata):
             attachment = self.__di.chat_attachment_service.save(
                 attachment = ChatAttachment(
                     chat_id = chat_config.chat_id,
-                    uploader_user_id = self.__di.invoker.id,
+                    uploader_user_id = self.__di.context.initiator.id,
                     extension = (
                         prepared_metadata.container
                         if prepared_metadata.container in KNOWN_VIDEO_FORMATS
@@ -302,9 +266,3 @@ class PlatformBotSDK:
             )
             log.t(f"Prepared outgoing video attachment '{attachment.id}'")
             return attachment
-
-    def __require_chat_config(self, chat_id: int | str, chat_type: ChatConfigDB.ChatType) -> ChatConfig:
-        chat_config = self.__di.chat_config_repo.get_by_external_identifiers(str(chat_id), chat_type)
-        if not chat_config:
-            raise NotFoundError(f"Chat config not found for chat: {chat_id}", CHAT_CONFIG_NOT_FOUND)
-        return chat_config

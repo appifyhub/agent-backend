@@ -6,7 +6,7 @@ from pydantic import SecretStr
 from util.di_utils import di_for_tests
 
 from di.di import DI
-from features.external_tools.access_token_resolver import AccessTokenResolver, TokenResolutionError
+from features.external_tools.access_token_resolver import TokenResolutionError
 from features.external_tools.external_tool_library import GPT_6_1_TERRA
 from features.external_tools.external_tool_provider_library import (
     ANTHROPIC,
@@ -27,11 +27,9 @@ from util.config import config
 class AccessTokenResolverTest(TestCase):
 
     di: DI
-    resolver: AccessTokenResolver
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.resolver = self.di.access_token_resolver
 
     def test_get_access_token_success_user_has_direct_token(self):
         user = self.di.user_repo.save(stubs.domain.user())
@@ -43,9 +41,9 @@ class AccessTokenResolverTest(TestCase):
             open_ai_key = SecretStr("sponsor-openai-key"),
         ))
         self.di.sponsorship_repo.save(stubs.domain.sponsorship(sponsor_id = sponsor.id, receiver_id = user.id))
-        self.di.inject_invoker(user)
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
-        token = self.resolver.get_access_token(OPEN_AI)
+        token = resolver.get_access_token(OPEN_AI)
 
         self.assertEqual(token, stubs.domain.resolved_token(token = user.open_ai_key, payer_id = user.id))
 
@@ -61,9 +59,9 @@ class AccessTokenResolverTest(TestCase):
             sponsor_id = sponsor_user.id,
             receiver_id = user_without_token.id,
         ))
-        self.di.inject_invoker(user_without_token)
+        resolver = self.di.with_context(initiator = user_without_token).access_token_resolver
 
-        token = self.resolver.get_access_token(OPEN_AI)
+        token = resolver.get_access_token(OPEN_AI)
 
         self.assertEqual(token, stubs.domain.resolved_token(token = sponsor_user.open_ai_key, payer_id = sponsor_user.id))
 
@@ -80,17 +78,17 @@ class AccessTokenResolverTest(TestCase):
             receiver_id = user_without_token.id,
             accepted_at = None,
         ))
-        self.di.inject_invoker(user_without_token)
+        resolver = self.di.with_context(initiator = user_without_token).access_token_resolver
 
-        token = self.resolver.get_access_token(OPEN_AI)
+        token = resolver.get_access_token(OPEN_AI)
 
         self.assertIsNone(token)
 
     def test_get_access_token_failure_user_no_token_no_sponsorship(self):
         user_without_token = stubs.domain.user(open_ai_key = None, credit_balance = 0.0)
-        self.di.inject_invoker(user_without_token)
+        resolver = self.di.with_context(initiator = user_without_token).access_token_resolver
 
-        token = self.resolver.get_access_token(OPEN_AI)
+        token = resolver.get_access_token(OPEN_AI)
 
         self.assertIsNone(token)
 
@@ -108,114 +106,123 @@ class AccessTokenResolverTest(TestCase):
             sponsor_id = sponsor_without_token.id,
             receiver_id = user_without_token.id,
         ))
-        self.di.inject_invoker(user_without_token)
+        resolver = self.di.with_context(initiator = user_without_token).access_token_resolver
 
-        token = self.resolver.get_access_token(OPEN_AI)
+        token = resolver.get_access_token(OPEN_AI)
 
         self.assertIsNone(token)
 
     def test_get_access_token_failure_unsupported_provider(self):
-        self.di.inject_invoker(stubs.domain.user())
+        resolver = self.di.with_context(initiator = stubs.domain.user()).access_token_resolver
 
         unsupported_provider = stubs.domain.external_tool_provider(id = "unsupported")
 
-        token = self.resolver.get_access_token(unsupported_provider)
+        token = resolver.get_access_token(unsupported_provider)
 
         self.assertIsNone(token)
 
     def test_get_access_token_for_tool_success(self):
-        self.di.inject_invoker(stubs.domain.user())
+        user = stubs.domain.user()
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
         tool = GPT_6_1_TERRA
 
-        token = self.resolver.get_access_token_for_tool(tool)
+        token = resolver.get_access_token_for_tool(tool)
 
         assert token is not None
-        self.assertEqual(token.token.get_secret_value(), self.di.invoker.open_ai_key.get_secret_value())
+        self.assertEqual(token.token.get_secret_value(), user.open_ai_key.get_secret_value())
 
     def test_require_access_token_success(self):
-        self.di.inject_invoker(stubs.domain.user())
+        user = stubs.domain.user()
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
-        token = self.resolver.require_access_token(OPEN_AI)
+        token = resolver.require_access_token(OPEN_AI)
 
         assert token is not None
-        self.assertEqual(token.token.get_secret_value(), self.di.invoker.open_ai_key.get_secret_value())
+        self.assertEqual(token.token.get_secret_value(), user.open_ai_key.get_secret_value())
 
     def test_require_access_token_failure_raises_exception(self):
         user_without_token = stubs.domain.user(open_ai_key = None, credit_balance = 0.0)
-        self.di.inject_invoker(user_without_token)
+        resolver = self.di.with_context(initiator = user_without_token).access_token_resolver
 
         with self.assertRaises(TokenResolutionError) as context:
-            self.resolver.require_access_token(OPEN_AI)
+            resolver.require_access_token(OPEN_AI)
 
         self.assertIn(f"Unable to resolve an access token for '{OPEN_AI.name}'", str(context.exception))
 
     def test_require_access_token_for_tool_success(self):
-        self.di.inject_invoker(stubs.domain.user())
+        user = stubs.domain.user()
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
         tool = GPT_6_1_TERRA
 
-        token = self.resolver.require_access_token_for_tool(tool)
+        token = resolver.require_access_token_for_tool(tool)
 
         assert token is not None
-        self.assertEqual(token.token.get_secret_value(), self.di.invoker.open_ai_key.get_secret_value())
+        self.assertEqual(token.token.get_secret_value(), user.open_ai_key.get_secret_value())
 
     def test_require_access_token_for_tool_failure_raises_exception(self):
         user_without_token = stubs.domain.user(open_ai_key = None, credit_balance = 0.0)
-        self.di.inject_invoker(user_without_token)
+        resolver = self.di.with_context(initiator = user_without_token).access_token_resolver
 
         tool = GPT_6_1_TERRA
 
         with self.assertRaises(TokenResolutionError):
-            self.resolver.require_access_token_for_tool(tool)
+            resolver.require_access_token_for_tool(tool)
 
     def test_get_access_token_anthropic_success_user_has_direct_token(self):
-        self.di.inject_invoker(stubs.domain.user())
+        user = stubs.domain.user()
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
-        token = self.resolver.get_access_token(ANTHROPIC)
+        token = resolver.get_access_token(ANTHROPIC)
 
         assert token is not None
-        self.assertEqual(token.token.get_secret_value(), self.di.invoker.anthropic_key.get_secret_value())
+        self.assertEqual(token.token.get_secret_value(), user.anthropic_key.get_secret_value())
 
     def test_get_access_token_perplexity_success_user_has_direct_token(self):
-        self.di.inject_invoker(stubs.domain.user())
+        user = stubs.domain.user()
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
-        token = self.resolver.get_access_token(PERPLEXITY)
+        token = resolver.get_access_token(PERPLEXITY)
 
         assert token is not None
-        self.assertEqual(token.token.get_secret_value(), self.di.invoker.perplexity_key.get_secret_value())
+        self.assertEqual(token.token.get_secret_value(), user.perplexity_key.get_secret_value())
 
     def test_get_access_token_replicate_success_user_has_direct_token(self):
-        self.di.inject_invoker(stubs.domain.user())
+        user = stubs.domain.user()
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
-        token = self.resolver.get_access_token(REPLICATE)
+        token = resolver.get_access_token(REPLICATE)
 
         assert token is not None
-        self.assertEqual(token.token.get_secret_value(), self.di.invoker.replicate_key.get_secret_value())
+        self.assertEqual(token.token.get_secret_value(), user.replicate_key.get_secret_value())
 
     def test_get_access_token_rapid_api_success_user_has_direct_token(self):
-        self.di.inject_invoker(stubs.domain.user())
+        user = stubs.domain.user()
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
-        token = self.resolver.get_access_token(RAPID_API)
+        token = resolver.get_access_token(RAPID_API)
 
         assert token is not None
-        self.assertEqual(token.token.get_secret_value(), self.di.invoker.rapid_api_key.get_secret_value())
+        self.assertEqual(token.token.get_secret_value(), user.rapid_api_key.get_secret_value())
 
     def test_get_access_token_coinmarketcap_success_user_has_direct_token(self):
-        self.di.inject_invoker(stubs.domain.user())
+        user = stubs.domain.user()
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
-        token = self.resolver.get_access_token(COINMARKETCAP)
+        token = resolver.get_access_token(COINMARKETCAP)
 
         assert token is not None
-        self.assertEqual(token.token.get_secret_value(), self.di.invoker.coinmarketcap_key.get_secret_value())
+        self.assertEqual(token.token.get_secret_value(), user.coinmarketcap_key.get_secret_value())
 
     def test_get_access_token_twelve_data_success_user_has_direct_token(self):
-        self.di.inject_invoker(stubs.domain.user())
+        user = stubs.domain.user()
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
-        token = self.resolver.get_access_token(TWELVE_DATA)
+        token = resolver.get_access_token(TWELVE_DATA)
 
         assert token is not None
-        self.assertEqual(token.token.get_secret_value(), self.di.invoker.twelve_data_api_key.get_secret_value())
+        self.assertEqual(token.token.get_secret_value(), user.twelve_data_api_key.get_secret_value())
         self.assertFalse(token.uses_credits)
 
     def test_get_access_token_twelve_data_success_sponsor_has_token(self):
@@ -230,45 +237,48 @@ class AccessTokenResolverTest(TestCase):
             sponsor_id = sponsor_user.id,
             receiver_id = user_without_token.id,
         ))
-        self.di.inject_invoker(user_without_token)
+        resolver = self.di.with_context(initiator = user_without_token).access_token_resolver
 
-        token = self.resolver.get_access_token(TWELVE_DATA)
+        token = resolver.get_access_token(TWELVE_DATA)
 
         self.assertEqual(token, stubs.domain.resolved_token(token = sponsor_user.twelve_data_api_key, payer_id = sponsor_user.id))
 
     def test_get_access_token_x_api_success_user_has_direct_token(self):
-        self.di.inject_invoker(stubs.domain.user())
+        user = stubs.domain.user()
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
-        token = self.resolver.get_access_token(X)
+        token = resolver.get_access_token(X)
 
         assert token is not None
-        self.assertEqual(token.token.get_secret_value(), self.di.invoker.x_key.get_secret_value())
+        self.assertEqual(token.token.get_secret_value(), user.x_key.get_secret_value())
 
     def test_get_access_token_x_ai_success_user_has_direct_token(self):
-        self.di.inject_invoker(stubs.domain.user())
+        user = stubs.domain.user()
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
-        token = self.resolver.get_access_token(XAI)
+        token = resolver.get_access_token(XAI)
 
         assert token is not None
-        self.assertEqual(token.token.get_secret_value(), self.di.invoker.x_ai_key.get_secret_value())
+        self.assertEqual(token.token.get_secret_value(), user.x_ai_key.get_secret_value())
 
     def test_get_access_token_google_ai_success_user_has_direct_token(self):
-        self.di.inject_invoker(stubs.domain.user())
+        user = stubs.domain.user()
+        resolver = self.di.with_context(initiator = user).access_token_resolver
 
-        token = self.resolver.get_access_token(GOOGLE_AI)
+        token = resolver.get_access_token(GOOGLE_AI)
 
         assert token is not None
-        self.assertEqual(token.token.get_secret_value(), self.di.invoker.google_ai_key.get_secret_value())
+        self.assertEqual(token.token.get_secret_value(), user.google_ai_key.get_secret_value())
 
     def test_get_access_token_uses_platform_key_when_user_has_credits(self):
         user_with_credits = stubs.domain.user(
             open_ai_key = None,
         )
-        self.di.inject_invoker(user_with_credits)
+        resolver = self.di.with_context(initiator = user_with_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_open_ai_key", config.platform_open_ai_key)
         config.platform_open_ai_key = SecretStr("platform-openai-key")
-        token = self.resolver.get_access_token(OPEN_AI)
+        token = resolver.get_access_token(OPEN_AI)
 
         self.assertEqual(token, stubs.domain.resolved_token(
             token = SecretStr("platform-openai-key"),
@@ -287,9 +297,9 @@ class AccessTokenResolverTest(TestCase):
                     open_ai_key = SecretStr("stale-agent-key"),
                     credit_balance = 0.0,
                 )
-                self.di.inject_invoker(system_agent)
+                resolver = self.di.with_context(initiator = system_agent).access_token_resolver
 
-                token = self.resolver.get_access_token(OPEN_AI)
+                token = resolver.get_access_token(OPEN_AI)
 
                 assert token is not None
                 self.assertEqual(token.token.get_secret_value(), "platform-openai-key")
@@ -300,11 +310,11 @@ class AccessTokenResolverTest(TestCase):
         user_with_credits = stubs.domain.user(
             open_ai_key = None,
         )
-        self.di.inject_invoker(user_with_credits)
+        resolver = self.di.with_context(initiator = user_with_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_open_ai_key", config.platform_open_ai_key)
         config.platform_open_ai_key = SecretStr("invalid")
-        token = self.resolver.get_access_token(OPEN_AI)
+        token = resolver.get_access_token(OPEN_AI)
 
         self.assertIsNone(token)
 
@@ -322,11 +332,11 @@ class AccessTokenResolverTest(TestCase):
             sponsor_id = sponsor_with_credits.id,
             receiver_id = user_no_key.id,
         ))
-        self.di.inject_invoker(user_no_key)
+        resolver = self.di.with_context(initiator = user_no_key).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_open_ai_key", config.platform_open_ai_key)
         config.platform_open_ai_key = SecretStr("platform-openai-key")
-        token = self.resolver.get_access_token(OPEN_AI)
+        token = resolver.get_access_token(OPEN_AI)
 
         self.assertEqual(token, stubs.domain.resolved_token(
             token = SecretStr("platform-openai-key"),
@@ -339,11 +349,11 @@ class AccessTokenResolverTest(TestCase):
             open_ai_key = None,
             credit_balance = 0.0,
         )
-        self.di.inject_invoker(user_zero_credits)
+        resolver = self.di.with_context(initiator = user_zero_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_open_ai_key", config.platform_open_ai_key)
         config.platform_open_ai_key = SecretStr("platform-openai-key")
-        token = self.resolver.get_access_token(OPEN_AI)
+        token = resolver.get_access_token(OPEN_AI)
 
         self.assertIsNone(token)
 
@@ -352,11 +362,11 @@ class AccessTokenResolverTest(TestCase):
             open_ai_key = None,
             credit_balance = -10.0,
         )
-        self.di.inject_invoker(user_negative_credits)
+        resolver = self.di.with_context(initiator = user_negative_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_open_ai_key", config.platform_open_ai_key)
         config.platform_open_ai_key = SecretStr("platform-openai-key")
-        token = self.resolver.get_access_token(OPEN_AI)
+        token = resolver.get_access_token(OPEN_AI)
 
         self.assertIsNone(token)
 
@@ -365,11 +375,11 @@ class AccessTokenResolverTest(TestCase):
             anthropic_key = None,
             credit_balance = 50.0,
         )
-        self.di.inject_invoker(user_with_credits)
+        resolver = self.di.with_context(initiator = user_with_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_anthropic_key", config.platform_anthropic_key)
         config.platform_anthropic_key = SecretStr("platform-anthropic-key")
-        token = self.resolver.get_access_token(ANTHROPIC)
+        token = resolver.get_access_token(ANTHROPIC)
 
         assert token is not None
         self.assertEqual(token.token.get_secret_value(), "platform-anthropic-key")
@@ -381,11 +391,11 @@ class AccessTokenResolverTest(TestCase):
             google_ai_key = None,
             credit_balance = 50.0,
         )
-        self.di.inject_invoker(user_with_credits)
+        resolver = self.di.with_context(initiator = user_with_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_google_ai_key", config.platform_google_ai_key)
         config.platform_google_ai_key = SecretStr("platform-google-key")
-        token = self.resolver.get_access_token(GOOGLE_AI)
+        token = resolver.get_access_token(GOOGLE_AI)
 
         assert token is not None
         self.assertEqual(token.token.get_secret_value(), "platform-google-key")
@@ -397,11 +407,11 @@ class AccessTokenResolverTest(TestCase):
             perplexity_key = None,
             credit_balance = 50.0,
         )
-        self.di.inject_invoker(user_with_credits)
+        resolver = self.di.with_context(initiator = user_with_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_perplexity_key", config.platform_perplexity_key)
         config.platform_perplexity_key = SecretStr("platform-perplexity-key")
-        token = self.resolver.get_access_token(PERPLEXITY)
+        token = resolver.get_access_token(PERPLEXITY)
 
         assert token is not None
         self.assertEqual(token.token.get_secret_value(), "platform-perplexity-key")
@@ -413,11 +423,11 @@ class AccessTokenResolverTest(TestCase):
             replicate_key = None,
             credit_balance = 50.0,
         )
-        self.di.inject_invoker(user_with_credits)
+        resolver = self.di.with_context(initiator = user_with_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_replicate_key", config.platform_replicate_key)
         config.platform_replicate_key = SecretStr("platform-replicate-key")
-        token = self.resolver.get_access_token(REPLICATE)
+        token = resolver.get_access_token(REPLICATE)
 
         assert token is not None
         self.assertEqual(token.token.get_secret_value(), "platform-replicate-key")
@@ -429,11 +439,11 @@ class AccessTokenResolverTest(TestCase):
             rapid_api_key = None,
             credit_balance = 50.0,
         )
-        self.di.inject_invoker(user_with_credits)
+        resolver = self.di.with_context(initiator = user_with_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_rapid_api_key", config.platform_rapid_api_key)
         config.platform_rapid_api_key = SecretStr("platform-rapid-api-key")
-        token = self.resolver.get_access_token(RAPID_API)
+        token = resolver.get_access_token(RAPID_API)
 
         assert token is not None
         self.assertEqual(token.token.get_secret_value(), "platform-rapid-api-key")
@@ -445,11 +455,11 @@ class AccessTokenResolverTest(TestCase):
             coinmarketcap_key = None,
             credit_balance = 50.0,
         )
-        self.di.inject_invoker(user_with_credits)
+        resolver = self.di.with_context(initiator = user_with_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_coinmarketcap_key", config.platform_coinmarketcap_key)
         config.platform_coinmarketcap_key = SecretStr("platform-coinmarketcap-key")
-        token = self.resolver.get_access_token(COINMARKETCAP)
+        token = resolver.get_access_token(COINMARKETCAP)
 
         assert token is not None
         self.assertEqual(token.token.get_secret_value(), "platform-coinmarketcap-key")
@@ -461,11 +471,11 @@ class AccessTokenResolverTest(TestCase):
             twelve_data_api_key = None,
             credit_balance = 50.0,
         )
-        self.di.inject_invoker(user_with_credits)
+        resolver = self.di.with_context(initiator = user_with_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_twelve_data_api_key", config.platform_twelve_data_api_key)
         config.platform_twelve_data_api_key = SecretStr("platform-twelve-data-key")
-        token = self.resolver.get_access_token(TWELVE_DATA)
+        token = resolver.get_access_token(TWELVE_DATA)
 
         assert token is not None
         self.assertEqual(token.token.get_secret_value(), "platform-twelve-data-key")
@@ -477,11 +487,11 @@ class AccessTokenResolverTest(TestCase):
             x_key = None,
             credit_balance = 50.0,
         )
-        self.di.inject_invoker(user_with_credits)
+        resolver = self.di.with_context(initiator = user_with_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_x_key", config.platform_x_key)
         config.platform_x_key = SecretStr("platform-x-key")
-        token = self.resolver.get_access_token(X)
+        token = resolver.get_access_token(X)
 
         assert token is not None
         self.assertEqual(token.token.get_secret_value(), "platform-x-key")
@@ -493,11 +503,11 @@ class AccessTokenResolverTest(TestCase):
             x_ai_key = None,
             credit_balance = 50.0,
         )
-        self.di.inject_invoker(user_with_credits)
+        resolver = self.di.with_context(initiator = user_with_credits).access_token_resolver
 
         self.addCleanup(setattr, config, "platform_x_ai_key", config.platform_x_ai_key)
         config.platform_x_ai_key = SecretStr("platform-x-ai-key")
-        token = self.resolver.get_access_token(XAI)
+        token = resolver.get_access_token(XAI)
 
         assert token is not None
         self.assertEqual(token.token.get_secret_value(), "platform-x-ai-key")

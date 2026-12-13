@@ -14,7 +14,7 @@ class TransfersController:
         self.__di = di
 
     def transfer_credits(self, sender_user_id_hex: str, payload: CreditTransferPayload) -> None:
-        user = self.__di.authorization_service.authorize_for_user(self.__di.invoker, sender_user_id_hex)
+        user = self.__di.authorization_service.authorize_for_user(self.__di.context.initiator, sender_user_id_hex)
         log.d(f"Transferring {payload.amount} credits to {payload.platform}/'@{payload.platform_handle}'")
 
         chat_type = ChatConfigDB.ChatType.lookup(payload.platform)

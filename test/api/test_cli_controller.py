@@ -4,7 +4,7 @@ from datetime import timedelta
 from typing import cast
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import stubs
 from fakes.fake_http_client import FakeHTTPClient
@@ -17,16 +17,21 @@ from util.di_utils import di_for_tests
 from api.cli_controller import CliController
 from api.model.cli_chat_response import CliChatResponse
 from di.di import DI
+from di.execution_context import AuthContext, AuthType, InteractionClient, InteractionContext, InteractionType
 from features.users.user import User
 from util.config import config
 from util.error_codes import (
     CLI_ACCESS_REVOKED,
     INVALID_PLATFORM,
+    MALFORMED_CHAT_ID,
+    MALFORMED_USER_ID,
     NOT_TARGET_USER,
     USER_NOT_FOUND,
     WAITLIST_ACCOUNT_NOT_ACTIVE,
 )
 from util.errors import AuthenticationError, AuthorizationError, NotFoundError, ValidationError
+
+HOSTNAME = "build-box-01"
 
 
 class CliControllerTest(IsolatedAsyncioTestCase):
@@ -39,15 +44,21 @@ class CliControllerTest(IsolatedAsyncioTestCase):
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
         self.owner = self.di.user_repo.save(stubs.domain.user())
-        self.di.inject_invoker(self.owner)
+        self.di = self.di.with_context(initiator = self.owner)
         self.controller = self.di.cli_controller
         self.telegram = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
 
-    def __claims(self, generation: int | None = None, user_id: str | None = None):
-        return stubs.api.cli_token_claims(
-            user_id = user_id or self.owner.id.hex,
-            generation = self.owner.cli_token_generation if generation is None else generation,
+    def __token_controller(self, generation: int | None = None, user_id: UUID | None = None) -> CliController:
+        auth = AuthContext(
+            kind = AuthType.cli_jwt,
+            user_id = user_id or self.owner.id,
+            cli_generation = self.owner.cli_token_generation if generation is None else generation,
+            cli_hostname = HOSTNAME,
         )
+        return DI(
+            db = self.di.db,
+            context = InteractionContext(InteractionType.direct, InteractionClient.cli, auth = auth),
+        ).cli_controller
 
     def __stored_owner(self) -> User:
         return self.di.authorization_service.validate_user(self.owner.id)
@@ -83,8 +94,7 @@ class CliControllerTest(IsolatedAsyncioTestCase):
         for index, (name, (fields, expected)) in enumerate(cases.items()):
             with self.subTest(name = name):
                 user = self.di.user_repo.save(stubs.domain.user(**(base | fields | dict(connect_key = f"NAME-KEY-{index}"))))
-                user_di = self.di.clone(invoker_id = user.id.hex)
-                user_di.inject_invoker(user)
+                user_di = self.di.with_context(initiator = user)
 
                 response = user_di.cli_controller.connect(stubs.api.cli_connect_payload())
 
@@ -92,37 +102,36 @@ class CliControllerTest(IsolatedAsyncioTestCase):
 
     def test_every_generation_but_the_current_one_is_revoked(self):
         self.owner = self.di.user_repo.save(replace(self.owner, cli_token_generation = 3))
-        self.controller.require_valid_cli_token(self.__claims(generation = 3))
+        self.assertEqual(self.__token_controller(generation = 3).require_valid_cli_token(), self.owner)
 
         for generation in (0, 2, 4):
             with self.subTest(generation = generation):
                 with self.assertRaises(AuthenticationError) as context:
-                    self.controller.require_valid_cli_token(self.__claims(generation = generation))
+                    self.__token_controller(generation = generation).require_valid_cli_token()
                 self.assertEqual(context.exception.error_code, CLI_ACCESS_REVOKED)
 
     def test_merged_away_owner_is_not_found(self):
         with self.assertRaises(NotFoundError) as context:
-            self.controller.require_valid_cli_token(self.__claims(user_id = uuid4().hex))
+            self.__token_controller(user_id = uuid4()).require_valid_cli_token()
 
         self.assertEqual(context.exception.error_code, USER_NOT_FOUND)
 
     def test_revoke_all_invalidates_earlier_tokens_and_keeps_the_connect_key(self):
-        earlier = self.__claims()
+        earlier = self.__token_controller()
 
         self.controller.revoke_all(self.owner.id.hex)
 
         with self.assertRaises(AuthenticationError) as context:
-            self.controller.require_valid_cli_token(earlier)
+            earlier.require_valid_cli_token()
         self.assertEqual(context.exception.error_code, CLI_ACCESS_REVOKED)
-        self.controller.require_valid_cli_token(self.__claims(generation = earlier.generation + 1))
+        self.__token_controller(generation = self.owner.cli_token_generation + 1).require_valid_cli_token()
         self.assertEqual(self.__stored_owner().connect_key, self.owner.connect_key)
 
     def test_another_users_id_is_rejected_and_changes_nothing(self):
         other = self.__save_other_user()
-        hostname = self.__claims().hostname
         calls = {
             "revoke all": lambda: self.controller.revoke_all(other.id.hex),
-            "notify user": lambda: self.controller.notify_user(hostname, other.id.hex, stubs.api.cli_notify_user_payload(), None),
+            "notify user": lambda: self.controller.notify_user(HOSTNAME, other.id.hex, stubs.api.cli_notify_user_payload(), None),
         }
         for name, call in calls.items():
             with self.subTest(name = name):
@@ -144,7 +153,7 @@ class CliControllerTest(IsolatedAsyncioTestCase):
     def test_notify_user_reports_the_chat_and_the_balance(self):
         chat = self.__save_private_chat()
 
-        response = self.controller.notify_user(self.__claims().hostname, self.owner.id.hex, stubs.api.cli_notify_user_payload(), None)  # ruff: ignore[line-too-long]
+        response = self.controller.notify_user(HOSTNAME, self.owner.id.hex, stubs.api.cli_notify_user_payload(), None)
 
         self.assertEqual(response.chat_id, chat.chat_id.hex)
         self.assertEqual(response.platform, "telegram")
@@ -157,7 +166,7 @@ class CliControllerTest(IsolatedAsyncioTestCase):
         ))
         self.telegram.members[("group-1", str(self.owner.telegram_user_id))] = stubs.external.telegram_chat_administrator()
 
-        response = self.controller.notify_chat(self.__claims().hostname, group.chat_id.hex, stubs.api.cli_notify_chat_payload(), None)  # ruff: ignore[line-too-long]
+        response = self.controller.notify_chat(HOSTNAME, group.chat_id.hex, stubs.api.cli_notify_chat_payload(), None)
 
         self.assertEqual(response.chat_id, group.chat_id.hex)
         sent = [message["text"] for message in self.telegram.get_sent_messages("group-1")]
@@ -166,26 +175,24 @@ class CliControllerTest(IsolatedAsyncioTestCase):
     def test_unsupported_platform_is_a_validation_error(self):
         with self.assertRaises(ValidationError) as context:
             self.controller.notify_user(
-                self.__claims().hostname, self.owner.id.hex, stubs.api.cli_notify_user_payload(platform = "github"), None,
+                HOSTNAME, self.owner.id.hex, stubs.api.cli_notify_user_payload(platform = "github"), None,
             )
 
         self.assertEqual(context.exception.error_code, INVALID_PLATFORM)
 
-    def test_owner_who_is_not_onboarded_cannot_notify(self):
+    async def test_owner_who_is_not_onboarded_cannot_notify(self):
         self.owner = self.di.user_repo.save(replace(self.owner, is_on_waitlist = True, is_invited_to_start = False))
-        self.di.inject_invoker(self.owner)
-        calls = {
-            "notify user": lambda: self.controller.notify_user(
-                self.__claims().hostname, self.owner.id.hex, stubs.api.cli_notify_user_payload(), None,
-            ),
-            "notify chat": lambda: self.controller.notify_chat(
-                self.__claims().hostname, uuid4().hex, stubs.api.cli_notify_chat_payload(), None,
-            ),
-        }
-        for name, call in calls.items():
-            with self.subTest(name = name):
+        controller = self.__token_controller()
+        for notify, target_id in (
+            (controller.handle_notify_user, self.owner.id.hex),
+            (controller.handle_notify_chat, self.__save_private_chat().chat_id.hex),
+            (controller.handle_notify_chat, uuid4().hex),
+            (controller.handle_notify_chat, "bad-id"),
+        ):
+            with self.subTest(target = target_id):
+                request = self.__upload_request(self.__multipart(b"report"))
                 with self.assertRaises(AuthorizationError) as context:
-                    call()
+                    await notify(request, target_id)
                 self.assertEqual(context.exception.error_code, WAITLIST_ACCOUNT_NOT_ACTIVE)
 
     def test_status_returns_backend_and_cli_versions(self):
@@ -213,6 +220,17 @@ class CliControllerTest(IsolatedAsyncioTestCase):
             parts.append(b'--test\r\nContent-Disposition: form-data; name="attachments"; filename="report.txt"\r\n\r\n' + content + b"\r\n")  # ruff: ignore[line-too-long]
         return b"".join(parts) + b"--test--\r\n"
 
+    async def test_malformed_notification_targets_return_validation_errors(self):
+        controller = self.__token_controller()
+        for notify, code in (
+            (controller.handle_notify_user, MALFORMED_USER_ID),
+            (controller.handle_notify_chat, MALFORMED_CHAT_ID),
+        ):
+            with self.subTest(target = notify.__name__):
+                with self.assertRaises(ValidationError) as raised:
+                    await notify(self.__upload_request(self.__multipart(b"report")), "bad-id")
+                self.assertEqual(raised.exception.error_code, code)
+
     async def test_chat_upload_accepts_empty_caption(self):
         chat = self.__save_private_chat()
         http = cast(FakeHTTPClient, self.di.http_client())
@@ -220,7 +238,7 @@ class CliControllerTest(IsolatedAsyncioTestCase):
         http.responses[url].append(stubs.external.http_response(content = b"report", headers = {"Content-Type": "text/plain"}))
 
         request = self.__upload_request(self.__multipart(b"report"))
-        result = await self.controller.handle_notify_chat(request, self.__claims(), chat.chat_id.hex)
+        result = await self.__token_controller().handle_notify_chat(request, chat.chat_id.hex)
 
         self.assertEqual(result.chat_id, chat.chat_id.hex)
         [document] = self.telegram.get_sent_messages(chat.external_id)
@@ -228,16 +246,16 @@ class CliControllerTest(IsolatedAsyncioTestCase):
         self.assertEqual(document["caption"], "🖥️  [mark_johnson@build-box-01]")
 
     async def test_revoked_upload_is_rejected_before_reading_body(self):
-        claims = self.__claims()
+        controller = self.__token_controller()
         self.controller.revoke_all(self.owner.id.hex)
         request = Request({"type": "http", "headers": [(b"content-type", b"multipart/form-data; boundary=test")]})
 
         with self.assertRaises(AuthenticationError) as raised:
-            await self.controller.handle_notify_user(request, claims, self.owner.id.hex)
+            await controller.handle_notify_user(request, self.owner.id.hex)
         self.assertEqual(raised.exception.error_code, CLI_ACCESS_REVOKED)
 
     async def test_revocation_during_upload_prevents_delivery(self):
-        claims = self.__claims()
+        controller = self.__token_controller()
         chat = self.__save_private_chat()
 
         async def receive():
@@ -246,7 +264,7 @@ class CliControllerTest(IsolatedAsyncioTestCase):
 
         request = Request({"type": "http", "headers": [(b"content-type", b"multipart/form-data; boundary=test")]}, receive)
         with self.assertRaises(AuthenticationError) as raised:
-            await self.controller.handle_notify_chat(request, claims, chat.chat_id.hex)
+            await controller.handle_notify_chat(request, chat.chat_id.hex)
         self.assertEqual(raised.exception.error_code, CLI_ACCESS_REVOKED)
         self.assertEqual(self.di.chat_attachment_repo.get_all(), [])
 
@@ -254,7 +272,7 @@ class CliControllerTest(IsolatedAsyncioTestCase):
         request = self.__upload_request(self.__multipart(*([b"x"] * 11)))
         request.scope["app"] = None
         with self.assertRaises(HTTPException) as raised:
-            await self.controller.handle_notify_user(request, self.__claims(), self.owner.id.hex)
+            await self.__token_controller().handle_notify_user(request, self.owner.id.hex)
         self.assertEqual(raised.exception.status_code, 400)
 
     async def test_invalid_uploads_are_rejected_before_storage(self):
@@ -267,5 +285,5 @@ class CliControllerTest(IsolatedAsyncioTestCase):
         with patch("api.cli_controller.MAX_FILE_BYTES", 4), patch("api.cli_controller.MAX_TOTAL_FILE_BYTES", 7):
             for name, body in cases.items():
                 with self.subTest(name = name), self.assertRaises(ValidationError):
-                    await self.controller.handle_notify_user(self.__upload_request(body), self.__claims(), self.owner.id.hex)
+                    await self.__token_controller().handle_notify_user(self.__upload_request(body), self.owner.id.hex)
         self.assertEqual(self.di.chat_attachment_repo.get_all(), [])

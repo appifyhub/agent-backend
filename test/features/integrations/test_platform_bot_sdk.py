@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import cast
 from unittest import TestCase
 from uuid import UUID
@@ -31,14 +32,16 @@ class PlatformBotSDKTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(self.di.user_repo.save(domain.user()))
-        self.chat = self.di.chat_config_repo.save(domain.chat_config(external_id = "123456789"))
+        user = self.di.user_repo.save(domain.user(whatsapp_user_id = "15551234567"))
+        self.chat = self.di.chat_config_repo.save(domain.chat_config(external_id = user.telegram_chat_id))
         self.whatsapp_chat = self.di.chat_config_repo.save(domain.chat_config(
             chat_id = UUID("33333333-3333-4333-8333-c33333333333"),
             chat_type = ChatConfigDB.ChatType.whatsapp,
-            external_id = "15551234567",
+            external_id = user.whatsapp_user_id,
         ))
-        self.di.inject_invoker_chat(self.chat)
+        for chat in (self.chat, self.whatsapp_chat):
+            self.di.chat_membership_service.ensure_for_inbound(user, chat)
+        self.di = self.di.with_context(initiator = user, origin = self.chat)
         self.sdk = self.di.platform_bot_sdk()
         self.telegram = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
         self.whatsapp = cast(FakeWhatsAppBotAPI, self.di.whatsapp_bot_api)
@@ -51,7 +54,7 @@ class PlatformBotSDKTest(TestCase):
             content = body, headers = {"Content-Type": "image/png"},
         ))
 
-        result = self.sdk.send_photo(self.chat.external_id, "https://example.com/image.png")
+        result = self.sdk.send_photo(self.chat, "https://example.com/image.png")
 
         attachment, = self.di.chat_attachment_repo.get_all_by_message(self.chat.chat_id, result.message_id)
         self.assertLessEqual(attachment.size, TELEGRAM_MAX_PHOTO_SIZE_BYTES)
@@ -59,13 +62,12 @@ class PlatformBotSDKTest(TestCase):
         self.assertIn("photo_url", self.telegram.get_sent_message(result.message_id))
 
     def test_whatsapp_send_photo_adds_background_to_transparent_png(self):
-        self.di.inject_invoker_chat(self.whatsapp_chat)
         body = external.image_bytes(color = (100, 150, 200, 128))
         self.http.responses["https://example.com/image.png"].append(external.http_response(
             content = body, headers = {"Content-Type": "image/png"},
         ))
 
-        result = self.sdk.send_photo(self.whatsapp_chat.external_id, "https://example.com/image.png")
+        result = self.sdk.send_photo(self.whatsapp_chat, "https://example.com/image.png")
 
         attachment, = self.di.chat_attachment_repo.get_all_by_message(self.whatsapp_chat.chat_id, result.message_id)
         with self.di.attachment_storage.open(attachment) as stream, Image.open(stream) as image:
@@ -80,7 +82,7 @@ class PlatformBotSDKTest(TestCase):
             content = body, headers = {"Content-Type": "image/jpeg"},
         ))
 
-        result = self.sdk.send_photo(self.chat.external_id, "https://example.com/image.jpg")
+        result = self.sdk.send_photo(self.chat, "https://example.com/image.jpg")
 
         attachment, = self.di.chat_attachment_repo.get_all_by_message(self.chat.chat_id, result.message_id)
         with self.di.attachment_storage.open(attachment) as stream:
@@ -91,7 +93,7 @@ class PlatformBotSDKTest(TestCase):
         self.http.responses["https://example.com/image.png"].append(external.http_response(status_code = 503))
 
         with self.assertRaises(ExternalServiceError) as raised:
-            self.sdk.send_photo(self.chat.external_id, "https://example.com/image.png")
+            self.sdk.send_photo(self.chat, "https://example.com/image.png")
 
         self.assertEqual(raised.exception.error_code, MEDIA_DOWNLOAD_FAILED)
         self.assertEqual(self.telegram.get_sent_messages(self.chat.external_id), [])
@@ -101,7 +103,7 @@ class PlatformBotSDKTest(TestCase):
         self.http.responses["https://example.com/image.png"].append(external.http_response(content = b""))
 
         with self.assertRaises(ExternalServiceError) as raised:
-            self.sdk.send_photo(self.chat.external_id, "https://example.com/image.png")
+            self.sdk.send_photo(self.chat, "https://example.com/image.png")
 
         self.assertEqual(raised.exception.error_code, MEDIA_DOWNLOAD_FAILED)
         self.assertEqual(self.telegram.get_sent_messages(self.chat.external_id), [])
@@ -113,7 +115,7 @@ class PlatformBotSDKTest(TestCase):
             content = body, headers = {"Content-Type": "image/png"},
         ))
 
-        result = self.sdk.send_document(self.chat.external_id, "https://example.com/image.png")
+        result = self.sdk.send_document(self.chat, "https://example.com/image.png")
 
         attachment, = self.di.chat_attachment_repo.get_all_by_message(self.chat.chat_id, result.message_id)
         with self.di.attachment_storage.open(attachment) as stream:
@@ -130,7 +132,7 @@ class PlatformBotSDKTest(TestCase):
         ))
 
         result = self.sdk.send_document(
-            self.chat.external_id, "https://example.com/doc.pdf", caption = "caption",
+            self.chat, "https://example.com/doc.pdf", caption = "caption",
             thumbnail = "https://example.com/thumb.png",
         )
 
@@ -145,7 +147,9 @@ class PlatformBotSDKTest(TestCase):
             content = external.image_bytes(), headers = {"Content-Type": "image/png"},
         ))
 
-        result = self.sdk.smart_send_photo(ChatConfigDB.MediaMode.file, self.chat.external_id, "https://example.com/image.png")
+        result = self.sdk.smart_send_photo(
+            replace(self.chat, media_mode = ChatConfigDB.MediaMode.file), "https://example.com/image.png",
+        )
 
         sent, = self.telegram.get_sent_messages(self.chat.external_id)
         self.assertIn("document_url", sent)
@@ -161,7 +165,7 @@ class PlatformBotSDKTest(TestCase):
         ))
 
         result = self.sdk.smart_send_photo(
-            ChatConfigDB.MediaMode.all, self.chat.external_id, "https://example.com/image.png",
+            replace(self.chat, media_mode = ChatConfigDB.MediaMode.all), "https://example.com/image.png",
             caption = "caption", thumbnail = "https://example.com/thumb.png",
         )
 
@@ -182,7 +186,9 @@ class PlatformBotSDKTest(TestCase):
             external.http_response(content = external.image_bytes(), headers = {"Content-Type": "image/png"}) for _ in range(2)
         ])
 
-        result = self.sdk.smart_send_photo(ChatConfigDB.MediaMode.all, self.chat.external_id, "https://example.com/image.png")
+        result = self.sdk.smart_send_photo(
+            replace(self.chat, media_mode = ChatConfigDB.MediaMode.all), "https://example.com/image.png",
+        )
 
         sent, = self.telegram.get_sent_messages(self.chat.external_id)
         self.assertIn("document_url", sent)
@@ -194,7 +200,9 @@ class PlatformBotSDKTest(TestCase):
             external.http_response(content = external.image_bytes(), headers = {"Content-Type": "image/png"}) for _ in range(2)
         ])
 
-        result = self.sdk.smart_send_photo(ChatConfigDB.MediaMode.photo, self.chat.external_id, "https://example.com/image.png")
+        result = self.sdk.smart_send_photo(
+            replace(self.chat, media_mode = ChatConfigDB.MediaMode.photo), "https://example.com/image.png",
+        )
 
         sent, = self.telegram.get_sent_messages(self.chat.external_id)
         self.assertIn("document_url", sent)
@@ -222,7 +230,6 @@ class PlatformBotSDKTest(TestCase):
             self.assertEqual(stream.read(), body)
 
     def test_prepare_outgoing_video_respects_whatsapp_limit(self):
-        self.di.inject_invoker_chat(self.whatsapp_chat)
         body = external.video_bytes() + external.iso_media_box(b"free", bytes(WHATSAPP_MAX_VIDEO_SIZE_BYTES))
         self.http.responses["https://example.com/video.mp4"].append(external.http_response(content = body))
 
@@ -237,7 +244,7 @@ class PlatformBotSDKTest(TestCase):
         body = external.video_bytes()
         self.http.responses["https://example.com/video.mp4"].append(external.http_response(content = body))
 
-        result = self.sdk.send_video(self.chat.external_id, "https://example.com/video.mp4", caption = "caption")
+        result = self.sdk.send_video(self.chat, "https://example.com/video.mp4", caption = "caption")
 
         sent = self.telegram.get_sent_message(result.message_id)
         self.assertEqual(sent["content"], body)
@@ -246,10 +253,9 @@ class PlatformBotSDKTest(TestCase):
         self.assertEqual(self.whatsapp.get_sent_messages(self.whatsapp_chat.external_id), [])
 
     def test_send_video_routes_whatsapp_native_attachment(self):
-        self.di.inject_invoker_chat(self.whatsapp_chat)
         self.http.responses["https://example.com/video.mp4"].append(external.http_response(content = external.video_bytes()))
 
-        result = self.sdk.send_video(self.whatsapp_chat.external_id, "https://example.com/video.mp4", caption = "caption")
+        result = self.sdk.send_video(self.whatsapp_chat, "https://example.com/video.mp4", caption = "caption")
 
         sent = self.whatsapp.get_sent_message(result.message_id)
         self.assertTrue(sent["video_url"].startswith(f"{config.public_api_base_url}/attachments/public/"))
@@ -259,10 +265,9 @@ class PlatformBotSDKTest(TestCase):
 
     def test_send_video_rejects_unsupported_chat_type(self):
         chat = self.di.chat_config_repo.save(domain.chat_config(chat_type = ChatConfigDB.ChatType.github))
-        self.di.inject_invoker_chat(chat)
 
         with self.assertRaises(ConfigurationError) as raised:
-            self.sdk.send_video(chat.external_id, "https://example.com/video.mp4")
+            self.sdk.send_video(chat, "https://example.com/video.mp4")
 
         self.assertEqual(raised.exception.error_code, UNSUPPORTED_CHAT_TYPE)
 
@@ -273,7 +278,8 @@ class PlatformBotSDKTest(TestCase):
         ))
 
         result = self.sdk.smart_send_video(
-            ChatConfigDB.MediaMode.file, self.chat.external_id, "https://example.com/video.mp4", caption = "caption",
+            replace(self.chat, media_mode = ChatConfigDB.MediaMode.file), "https://example.com/video.mp4",
+            caption = "caption",
         )
 
         sent, = self.telegram.get_sent_messages(self.chat.external_id)
@@ -289,7 +295,8 @@ class PlatformBotSDKTest(TestCase):
         ])
 
         result = self.sdk.smart_send_video(
-            ChatConfigDB.MediaMode.all, self.chat.external_id, "https://example.com/video.mp4", caption = "caption",
+            replace(self.chat, media_mode = ChatConfigDB.MediaMode.all), "https://example.com/video.mp4",
+            caption = "caption",
         )
 
         video, document = self.telegram.get_sent_messages(self.chat.external_id)
@@ -308,7 +315,9 @@ class PlatformBotSDKTest(TestCase):
             external.http_response(content = body, headers = {"Content-Type": "video/mp4"}) for _ in range(2)
         ])
 
-        result = self.sdk.smart_send_video(ChatConfigDB.MediaMode.photo, self.chat.external_id, "https://example.com/video.mp4")
+        result = self.sdk.smart_send_video(
+            replace(self.chat, media_mode = ChatConfigDB.MediaMode.photo), "https://example.com/video.mp4",
+        )
 
         sent, = self.telegram.get_sent_messages(self.chat.external_id)
         self.assertNotIn("metadata", sent)

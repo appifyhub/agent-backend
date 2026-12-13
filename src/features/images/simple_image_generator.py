@@ -10,7 +10,7 @@ from features.external_tools.external_tool_provider_library import GOOGLE_AI, RE
 from features.images.image_api_utils import UnifiedImageParameters, filter_replicate_params
 from util import log
 from util.config import config
-from util.error_codes import EXTERNAL_EMPTY_RESPONSE, UNSUPPORTED_PROVIDER
+from util.error_codes import EXTERNAL_EMPTY_RESPONSE, MISSING_CHAT_CONTEXT, UNSUPPORTED_PROVIDER
 from util.errors import ConfigurationError, ExternalServiceError
 from util.functions import extract_url_from_replicate_result
 
@@ -46,6 +46,8 @@ class SimpleImageGenerator:
         self.__input_image_urls = input_image_urls
         self.__input_image_sizes = input_image_sizes
         self.__output_image_sizes = output_image_sizes
+        if self.__di.context.origin is None:
+            raise ConfigurationError("An origin chat is required for image generation", MISSING_CHAT_CONTEXT)
 
     def execute(self) -> str | None:
         log.t(f"Starting simple image generator with {len(self.__input_attachments)} reference image(s)")
@@ -85,9 +87,8 @@ class SimpleImageGenerator:
         log.t("Image generated successfully with Replicate")
 
         # store the output image as an attachment and return a public URL
-        chat = self.__di.require_invoker_chat()
         attachment = self.__di.chat_attachment_service.save(
-            attachment = ChatAttachment(chat_id = chat.chat_id, uploader_user_id = self.__di.invoker.id),
+            attachment = ChatAttachment(chat_id = self.__di.context.origin.chat_id, uploader_user_id = self.__di.context.initiator.id),  # ruff: ignore[line-too-long]
             remote_url = image_url,
         )
         return self.__di.chat_attachment_service.create_public_url(attachment).url
@@ -142,9 +143,8 @@ class SimpleImageGenerator:
         log.t("Image generated successfully with Google AI")
 
         # store the output image as an attachment and return a public URL
-        chat = self.__di.require_invoker_chat()
         attachment = self.__di.chat_attachment_service.save(
-            attachment = ChatAttachment(chat_id = chat.chat_id, uploader_user_id = self.__di.invoker.id),
+            attachment = ChatAttachment(chat_id = self.__di.context.origin.chat_id, uploader_user_id = self.__di.context.initiator.id),  # ruff: ignore[line-too-long]
             content = image_data,
         )
         return self.__di.chat_attachment_service.create_public_url(attachment).url
@@ -199,9 +199,8 @@ class SimpleImageGenerator:
         log.t("Image generated successfully with xAI")
 
         # store the output image as an attachment and return a public URL
-        chat = self.__di.require_invoker_chat()
         attachment = self.__di.chat_attachment_service.save(
-            attachment = ChatAttachment(chat_id = chat.chat_id, uploader_user_id = self.__di.invoker.id),
+            attachment = ChatAttachment(chat_id = self.__di.context.origin.chat_id, uploader_user_id = self.__di.context.initiator.id),  # ruff: ignore[line-too-long]
             content = image_data,
         )
         return self.__di.chat_attachment_service.create_public_url(attachment).url
