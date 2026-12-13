@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import cast
 from unittest import TestCase
 from unittest.mock import patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import stubs
 from fakes.fake_chat_model import FakeChatModel
@@ -43,7 +43,6 @@ class CreditTransferServiceTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.service = self.di.credit_transfer_service
         self.sender = self.di.user_repo.save(stubs.domain.user(
             telegram_username = "sender_handle",
         ))
@@ -62,7 +61,8 @@ class CreditTransferServiceTest(TestCase):
             whatsapp_user_id = None,
             connect_key = "AGENT-KEY",
         ))
-        self.di.inject_invoker(self.sender)
+        self.di = self.di.with_context(initiator = self.sender)
+        self.service = self.di.credit_transfer_service
         tool = self.di.tool_choice_resolver.require_tool(ToolType.copywriting, default_tool_for(ToolType.copywriting))
         self.model = cast(FakeChatModel, self.di.base_chat_langchain_model(tool))
         self.api = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
@@ -230,11 +230,18 @@ class CreditTransferServiceTest(TestCase):
         self.assertEqual(self.di.usage_record_repo.get_by_user(sender.id), [])
 
     def test_notification_failure_does_not_break_transfer(self):
-        chat = self.di.chat_config_repo.save(stubs.domain.chat_config(external_id = self.sender.telegram_chat_id))
-        self.model.responses.append(stubs.external.ai_message(content = "Transfer sent."))
-        self.api.delivery_errors[str(chat.external_id)] = ExternalServiceError("Delivery failed", UNEXPECTED_ERROR)
+        sender_chat = self.di.chat_config_repo.save(stubs.domain.chat_config(external_id = self.sender.telegram_chat_id))
+        receiver_chat = self.di.chat_config_repo.save(stubs.domain.chat_config(
+            chat_id = uuid4(), external_id = self.receiver.telegram_chat_id,
+        ))
+        self.model.responses.extend([
+            stubs.external.ai_message(content = "Transfer sent."),
+            stubs.external.ai_message(content = "Transfer received."),
+        ])
+        self.api.delivery_errors[str(sender_chat.external_id)] = ExternalServiceError("Delivery failed", UNEXPECTED_ERROR)
 
-        self.service.transfer_credits(
+        di = self.di.with_context(origin = sender_chat)
+        di.credit_transfer_service.transfer_credits(
             sender_id = self.sender.id,
             recipient_handle = "receiver_handle",
             chat_type = ChatConfigDB.ChatType.telegram,
@@ -246,8 +253,13 @@ class CreditTransferServiceTest(TestCase):
         records = self.di.usage_record_repo.get_by_user(self.sender.id, only_transfers = True)
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0].total_cost_credits, 10.0)
-        self.assertEqual(len(self.model.prompts), 1)
-        self.assertEqual(self.api.get_sent_messages(str(chat.external_id)), [])
+        self.assertEqual(records[0].chat_id, sender_chat.chat_id)
+        self.assertEqual(len(self.model.prompts), 2)
+        self.assertEqual(self.api.get_sent_messages(str(sender_chat.external_id)), [])
+        self.assertEqual(
+            [message["text"] for message in self.api.get_sent_messages(str(receiver_chat.external_id))],
+            ["Transfer received."],
+        )
 
     def test_unfunded_notification_does_not_break_committed_transfer(self):
         sender = self.di.user_repo.save(replace(

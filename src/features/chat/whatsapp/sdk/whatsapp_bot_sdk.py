@@ -27,7 +27,9 @@ class WhatsAppBotSDK:
         text: str,
     ) -> ChatMessage:
         sent_message = self.__di.whatsapp_bot_api.send_text_message(recipient_id = chat_config.external_id, text = text)
-        return self.__store_api_response_as_message(sent_message, text = text, chat_config = chat_config)
+        message = self.__store_api_response_as_message(sent_message, text = text, chat_config = chat_config)
+        self.__di.spending_service.charge_for_message_delivery(chat_config, self.__di.context.initiator.id)
+        return message
 
     def send_photo(
         self,
@@ -45,6 +47,7 @@ class WhatsAppBotSDK:
         )
         content = self.__format_media_message(attachment, caption)
         message = self.__store_api_response_as_message(sent_message, text = content.to_text(), chat_config = chat_config)
+        self.__di.spending_service.charge_for_message_delivery(chat_config, self.__di.context.initiator.id)
         # we should now quickly update the attachment record with the new ID
         self.__di.chat_attachment_service.save(replace(attachment, message_id = message.message_id))
         return message
@@ -66,6 +69,7 @@ class WhatsAppBotSDK:
         )
         content = self.__format_media_message(attachment, caption)
         message = self.__store_api_response_as_message(sent_message, text = content.to_text(), chat_config = chat_config)
+        self.__di.spending_service.charge_for_message_delivery(chat_config, self.__di.context.initiator.id)
         # we should now quickly update the attachment record with the new ID
         self.__di.chat_attachment_service.save(replace(attachment, message_id = message.message_id))
         return message
@@ -84,12 +88,13 @@ class WhatsAppBotSDK:
         )
         content = self.__format_media_message(attachment, caption)
         message = self.__store_api_response_as_message(sent_message, text = content.to_text(), chat_config = chat_config)
+        self.__di.spending_service.charge_for_message_delivery(chat_config, self.__di.context.initiator.id)
         self.__di.chat_attachment_service.save(replace(attachment, message_id = message.message_id))
         return message
 
-    def set_reaction(self, chat_id: int | str, message_id: int | str, reaction: str | None):
+    def set_reaction(self, chat_config: ChatConfig, message_id: int | str, reaction: str | None):
         self.__di.whatsapp_bot_api.send_reaction(
-            recipient_id = str(chat_id),
+            recipient_id = str(chat_config.external_id),
             message_id = str(message_id),
             emoji = reaction or "",
         )
@@ -103,7 +108,9 @@ class WhatsAppBotSDK:
             text = f"{button_text} {link_url}",
         )
         stored_text = f"{button_text} {obfuscate_url(link_url)}"
-        return self.__store_api_response_as_message(sent_message, text = stored_text, chat_config = chat_config)
+        message = self.__store_api_response_as_message(sent_message, text = stored_text, chat_config = chat_config)
+        self.__di.spending_service.charge_for_message_delivery(chat_config, self.__di.context.initiator.id)
+        return message
 
     # === Data utilities ===
 
@@ -117,9 +124,7 @@ class WhatsAppBotSDK:
             sent_at = datetime.now(),
             text = text,
         )
-        stored_message = self.__di.chat_message_repo.save(message)
-        self.__di.spending_service.charge_for_message_delivery(chat_config, self.__di.invoker.id)
-        return stored_message
+        return self.__di.chat_message_repo.save(message)
 
     # noinspection PyMethodMayBeStatic
     def __format_media_message(

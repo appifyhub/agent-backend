@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import Enum
 from uuid import UUID
 
@@ -20,31 +20,37 @@ from util.errors import InternalError
 
 class ProfileConnectService:
 
-    class Result(Enum):
+    class Status(Enum):
         success = "success"
         failure = "failure"
+
+    @dataclass(frozen = True)
+    class Result:
+        status: "ProfileConnectService.Status"
+        message: str
+        merged_user: User | None = None
 
     __di: DI
 
     def __init__(self, di: DI):
         self.__di = di
 
-    def connect_profiles(self, requester_user: User, target_connect_key: str) -> tuple[Result, str]:
+    def connect_profiles(self, requester_user: User, target_connect_key: str) -> Result:
         log.d(f"User '{requester_user.id}' requesting to connect with another profile")
         log.t(f"  Using connect-key: '{target_connect_key}'")
 
         # Find target user by connect key
         target_user = self.__di.user_repo.get_by_connect_key(target_connect_key)
         if not target_user:
-            return (
-                ProfileConnectService.Result.failure,
-                "Invalid connect key. Please check the key and try again.",
+            return ProfileConnectService.Result(
+                status = ProfileConnectService.Status.failure,
+                message = "Invalid connect key. Please check the key and try again.",
             )
 
         # Validate merge
         validation_error = self.__validate_connection(requester_user, target_user)
         if validation_error:
-            return ProfileConnectService.Result.failure, validation_error
+            return ProfileConnectService.Result(status = ProfileConnectService.Status.failure, message = validation_error)
 
         # Perform merge in transaction
         survivor_user, casualty_user = self.__classify_profiles(requester_user, target_user)
@@ -68,10 +74,6 @@ class ProfileConnectService:
                 raise InternalError(f"Failed to find user to delete '{casualty_user.id}'", USER_DELETE_FAILED)
             merged_user = self.__di.user_repo.save(merged_user, commit = False)
 
-            # Regenerate connect key for survivor
-            log.d("Generating new connect key for the survivor user")
-            self.regenerate_connect_key(merged_user, commit = False)
-
             # Commit all changes atomically
             self.__di.db.commit()
 
@@ -79,14 +81,18 @@ class ProfileConnectService:
             log.d(f"  Survivor: '{survivor_user.id}'")
             log.d(f"  Casualty: '{casualty_user.id}'")
 
-            return (
-                ProfileConnectService.Result.success,
-                "Profiles connected successfully! Data was merged and you have a new connect key on the new joint profile.",
+            return ProfileConnectService.Result(
+                status = ProfileConnectService.Status.success,
+                message = "Profiles connected successfully! Data was merged and you have a new connect key on the new joint profile.",  # ruff: ignore[line-too-long]
+                merged_user = merged_user,
             )
         except Exception as e:
             self.__di.db.rollback()
             log.e("Failed to connect profiles", e)
-            return ProfileConnectService.Result.failure, f"Failed to connect profiles: {e}"
+            return ProfileConnectService.Result(
+                status = ProfileConnectService.Status.failure,
+                message = f"Failed to connect profiles: {e}",
+            )
 
     def regenerate_connect_key(self, user: User, commit: bool = True) -> str:
         log.d(f"Regenerating connect key for user '{user.id}'")
@@ -130,7 +136,7 @@ class ProfileConnectService:
 
     def __merge_user_data(self, survivor: User, casualty: User) -> User:
         log.d(f"Merging data from '{casualty.id}' into '{survivor.id}'")
-        merged = replace(survivor)
+        merged = replace(survivor, connect_key = generate_connect_key())
 
         # Merge fields: prefer non-null from either, otherwise use survivor's value
         # For fields where both have values, prefer survivor (older account)

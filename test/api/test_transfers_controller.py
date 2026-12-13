@@ -28,7 +28,7 @@ class TransfersControllerTest(TestCase):
             whatsapp_user_id = None,
             connect_key = "RECEIVER-KEY",
         ))
-        self.di.inject_invoker(self.sender)
+        self.di = self.di.with_context(initiator = self.sender)
         self.controller = self.di.transfers_controller
 
     def test_transfer_success(self):

@@ -7,8 +7,8 @@ from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.external_tool import ToolType
 from features.integrations import prompt_resolvers
 from util import log
-from util.error_codes import AMBIGUOUS_IMAGE_INPUTS, INVALID_IMAGE_FORMAT, MISSING_IMAGE_INPUTS
-from util.errors import ValidationError
+from util.error_codes import AMBIGUOUS_IMAGE_INPUTS, INVALID_IMAGE_FORMAT, MISSING_CHAT_CONTEXT, MISSING_IMAGE_INPUTS
+from util.errors import ConfigurationError, ValidationError
 from util.functions import parse_ai_message_content
 
 
@@ -33,7 +33,7 @@ class ComputerVisionAnalyzer:
         additional_context: str | None = None,
     ):
         self.__job_id = job_id
-        self.__validate_inputs(image_mime_types, image_urls, image_b64s)
+        self.__validate_inputs(image_mime_types, image_urls, image_b64s, di)
 
         # set up LLM image context
         content: list[str | dict] = []
@@ -48,7 +48,7 @@ class ComputerVisionAnalyzer:
                 content.append({"type": "image_url", "image_url": {"url": data_uri}})
 
         # initialize the LLM
-        system_prompt = prompt_resolvers.computer_vision(di.require_invoker_chat_type())
+        system_prompt = prompt_resolvers.computer_vision(di.context.origin.chat_type)
         self.__messages = [SystemMessage(system_prompt), HumanMessage(content)]
         self.__vision_model = di.chat_langchain_model(configured_tool)
 
@@ -57,7 +57,10 @@ class ComputerVisionAnalyzer:
         image_mime_types: list[str],
         image_urls: list[str] | None,
         image_b64s: list[str] | None,
+        di: DI,
     ) -> None:
+        if di.context.origin is None:
+            raise ConfigurationError("An origin chat is required for image analysis", MISSING_CHAT_CONTEXT)
         for mime_type in image_mime_types:
             if mime_type not in KNOWN_IMAGE_FORMATS.values():
                 raise ValidationError(f"Unsupported image format: {mime_type}", INVALID_IMAGE_FORMAT)

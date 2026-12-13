@@ -38,6 +38,7 @@ THE_AGENT = User(
 
 # === Background Agent (runs scheduled/background tasks) ===
 
+# identity shell only; use its ID to load the persisted account and its settings
 BACKGROUND_AGENT = User(
     id = uuid.uuid5(uuid.NAMESPACE_DNS, "the-agent-background"),
     full_name = config.background_bot_name,

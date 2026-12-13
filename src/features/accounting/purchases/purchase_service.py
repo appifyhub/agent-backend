@@ -171,19 +171,20 @@ class PurchaseService:
             ])
 
             # take the token from the agent's user, as the current user's balance might not be enough
-            agent_scoped_di = self.__di.clone(invoker_id = str(THE_AGENT.id))
+            agent_scoped_di = self.__di.with_context(initiator = THE_AGENT.id)
             configured_tool = agent_scoped_di.tool_choice_resolver.require_tool(
                 SysAnnouncementsService.TOOL_TYPE,
                 default_tool_for(SysAnnouncementsService.TOOL_TYPE),
             )
 
             # resolve the purchaser's best delivery method
-            user_scoped_di = self.__di.clone(invoker_id = str(record.user_id))
-            target_chat = resolve_best_notification_chat(user_scoped_di.invoker, user_scoped_di)
+            user_scoped_di = self.__di.with_context(initiator = record.user_id).refreshed()
+            purchaser = user_scoped_di.context.initiator
+            target_chat = resolve_best_notification_chat(purchaser, user_scoped_di)
             if target_chat is None:
                 raise NotFoundError("Cannot resolve target chat for announcement", CHAT_CONFIG_NOT_FOUND)
-            user_scoped_di.spending_service.validate_message_delivery_pre_flight(target_chat, user_scoped_di.invoker.id)
-            user_scoped_di.rollback_db_session()
+            user_scoped_di.spending_service.validate_message_delivery_pre_flight(target_chat, purchaser.id)
+            user_scoped_di.release_context()
             target_chat, announcement = user_scoped_di.sys_announcements_service(
                 raw_message,
                 target_chat = target_chat,
@@ -191,11 +192,11 @@ class PurchaseService:
             ).execute()
             if not announcement.content:
                 raise ExternalServiceError("LLM announcement not received", ANNOUNCEMENT_NOT_RECEIVED)
-            user_scoped_di.rollback_db_session()
+            user_scoped_di.release_context()
 
             # send the message to the user, into the target chat
-            messaging_di = user_scoped_di.clone(invoker_chat_id = target_chat.chat_id.hex)
-            messaging_di.platform_bot_sdk().send_text_message(str(target_chat.external_id), str(announcement.content))
+            messaging_di = user_scoped_di.with_target(user = purchaser, chat = target_chat)
+            messaging_di.platform_bot_sdk().send_text_message(messaging_di.target.chat, str(announcement.content))
             log.i(f"Purchase notification sent to user {record.user_id.hex} on {target_chat.chat_type.value}")
         except Exception as e:
             log.e(f"Failed to send purchase notification to user {record.user_id.hex}", e)

@@ -10,7 +10,6 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from db.model.chat_config import ChatConfigDB
 from di.execution_context import InteractionClient, InteractionContext, InteractionTarget, InteractionType
 from di.interception import DIInterceptor, dependency
 from features.chat.attachment.chat_attachment import ChatAttachment
@@ -32,6 +31,7 @@ if TYPE_CHECKING:
     from replicate import Replicate as ReplicateSDKClient
     from xai_sdk import Client as XAISDKClient
 
+    from api.attachments_controller import AttachmentsController
     from api.authorization_service import AuthorizationService
     from api.cli_controller import CliController
     from api.gumroad_controller import GumroadController
@@ -129,8 +129,6 @@ if TYPE_CHECKING:
     from util.http_client import HTTPClient
     from util.translations_cache import TranslationsCache
 
-DEFAULT_CONTEXT = InteractionContext(InteractionType.direct, InteractionClient.internal)
-
 
 class _Unset(Enum):
 
@@ -143,10 +141,6 @@ class DI:
 
     # Dynamic dependencies
     _db: Session | None
-    _invoker_id: str | None
-    _invoker_chat_id: str | None
-    _invoker: User | None
-    _invoker_chat: ChatConfig | None
     _context: InteractionContext
     _target: InteractionTarget
     # SDKs
@@ -184,6 +178,7 @@ class DI:
     _spending_service: "SpendingService | None"
     _messaging_price_service: "MessagingPriceService | None"
     # Controllers
+    _attachments_controller: "AttachmentsController | None"
     _settings_controller: "SettingsController | None"
     _sponsorships_controller: "SponsorshipsController | None"
     _transfers_controller: "TransfersController | None"
@@ -210,21 +205,44 @@ class DI:
 
     def __init__(
         self,
+        context: InteractionContext,
         db: Session | None = None,
-        invoker_id: str | None = None,
-        invoker_chat_id: str | None = None,
+        initiator_id: str | UUID | None = None,
+        origin_chat_id: str | UUID | None = None,
         interceptor: DIInterceptor | None = None,
-        context: InteractionContext = DEFAULT_CONTEXT,
         target: InteractionTarget = InteractionTarget(),
         target_user_id: str | UUID | None = None,
+        target_chat_id: str | UUID | None = None,
     ):
+        self.__initialize_fields(context, db, target, interceptor)
+
+        if context.initiator is None and initiator_id is not None:
+            context = replace(context, initiator = self.authorization_service.validate_user(initiator_id))
+        if context.origin is None and origin_chat_id is not None:
+            context = replace(context, origin = self.authorization_service.validate_chat(origin_chat_id))
+        if target_user_id is not None or target_chat_id is not None:
+            self._target = InteractionTarget(
+                user = self.authorization_service.validate_user(target_user_id) if target_user_id is not None else target.user,
+                chat = self.authorization_service.validate_chat(target_chat_id) if target_chat_id is not None else target.chat,
+            )
+
+        membership = None
+        if context.initiator is not None and context.origin is not None and context.origin.chat_id is not None:
+            membership = self.chat_membership_repo.get(context.initiator.id, context.origin.chat_id)
+        if membership != context.membership:
+            context = replace(context, membership = membership)
+        self._context = context
+
+    def __initialize_fields(
+        self,
+        context: InteractionContext,
+        db: Session | None,
+        target: InteractionTarget,
+        interceptor: DIInterceptor | None,
+    ) -> None:
         self._interceptor = interceptor
         # Dynamic dependencies
         self._db = db
-        self._invoker_id = invoker_id
-        self._invoker_chat_id = invoker_chat_id
-        self._invoker = None
-        self._invoker_chat = None
         self._context = context
         self._target = target
         # SDKs
@@ -262,6 +280,7 @@ class DI:
         self._spending_service = None
         self._messaging_price_service = None
         # Controllers
+        self._attachments_controller = None
         self._settings_controller = None
         self._sponsorships_controller = None
         self._transfers_controller = None
@@ -286,40 +305,18 @@ class DI:
         self._exchange_rate_fetcher = None
         self._stock_quote_fetcher = None
 
-        # legacy-only callers keep lazy invoker resolution until they supply an interaction context
-        if context is not DEFAULT_CONTEXT:
-            if invoker_id is not None and context.initiator is None:
-                self._invoker = self.authorization_service.validate_user(invoker_id)
-                context = replace(context, initiator = self._invoker)
-            if invoker_chat_id is not None and context.origin is None:
-                self._invoker_chat = self.authorization_service.validate_chat(invoker_chat_id)
-                context = replace(context, origin = self._invoker_chat)
-        if target_user_id is not None:
-            self._target = replace(target, user = self.authorization_service.validate_user(target_user_id))
+    def with_session(self, db: Session) -> "DI":
+        """Bind a caller-owned session without resolving the existing snapshots again."""
+        if db is None:
+            raise InternalError("Database session not provided", DI_DEPENDENCY_NOT_MET)
+        return self.__create_child(db)
 
-        membership = None
-        if context.initiator is not None and context.origin is not None and context.origin.chat_id is not None:
-            membership = self.chat_membership_repo.get(context.initiator.id, context.origin.chat_id)
-        if membership != context.membership:
-            context = replace(context, membership = membership)
-        self._context = context
+    def without_session(self) -> "DI":
+        return self.__create_child(None)
 
-    # === Cloning ===
-
-    def clone(
-        self,
-        db: Session | None = None,
-        invoker_id: str | None = None,
-        invoker_chat_id: str | None = None,
-    ) -> "DI":
-        child = DI(
-            db or self._db,
-            invoker_id or self._invoker_id,
-            invoker_chat_id or self._invoker_chat_id,
-            interceptor = self._interceptor,
-        )
-        child._context = self._context
-        child._target = self._target
+    def __create_child(self, db: Session | None) -> "DI":
+        child = DI.__new__(DI)
+        child.__initialize_fields(self._context, db, self._target, self._interceptor)
         return child
 
     # === Invocation and target ===
@@ -338,8 +335,6 @@ class DI:
         client: InteractionClient | _Unset = _Unset.value,
         initiator: User | UUID | None | _Unset = _Unset.value,
         origin: ChatConfig | UUID | None | _Unset = _Unset.value,
-        refresh_context: bool = False,
-        release_context: bool = False,
     ) -> "DI":
         context = self.context
         return self.__derive_scope(
@@ -348,39 +343,42 @@ class DI:
                 mode = context.mode if mode is _Unset.value else mode,
                 client = context.client if client is _Unset.value else client,
             ),
-            initiator = context.initiator if initiator is _Unset.value else initiator,
-            origin = context.origin if origin is _Unset.value else origin,
+            initiator = initiator,
+            origin = origin,
             user = _Unset.value,
             chat = _Unset.value,
-            refresh = refresh_context,
-            release = release_context,
+            refresh = False,
         )
 
     def with_target(
         self,
         user: User | UUID | None | _Unset = _Unset.value,
         chat: ChatConfig | UUID | None | _Unset = _Unset.value,
-        refresh_context: bool = False,
-        release_context: bool = False,
     ) -> "DI":
         return self.__derive_scope(
             context = self.context,
-            initiator = self.context.initiator,
-            origin = self.context.origin,
+            initiator = _Unset.value,
+            origin = _Unset.value,
             user = user,
             chat = chat,
-            refresh = refresh_context,
-            release = release_context,
+            refresh = False,
         )
 
-    def clear_context(self) -> "DI":
+    def without_context(self) -> "DI":
         return self.with_context(initiator = None, origin = None)
 
-    def clear_target(self) -> "DI":
+    def without_target(self) -> "DI":
         return self.with_target(user = None, chat = None)
 
-    def refresh_context(self) -> "DI":
-        return self.with_target(refresh_context = True)
+    def refreshed(self) -> "DI":
+        return self.__derive_scope(
+            context = self.context,
+            initiator = _Unset.value,
+            origin = _Unset.value,
+            user = _Unset.value,
+            chat = _Unset.value,
+            refresh = True,
+        )
 
     def release_context(self) -> None:
         if self._db is not None and self._db.in_transaction():
@@ -389,13 +387,14 @@ class DI:
     def __derive_scope(
         self,
         context: InteractionContext,
-        initiator: User | UUID | None,
-        origin: ChatConfig | UUID | None,
+        initiator: User | UUID | None | _Unset,
+        origin: ChatConfig | UUID | None | _Unset,
         user: User | UUID | None | _Unset,
         chat: ChatConfig | UUID | None | _Unset,
         refresh: bool,
-        release: bool,
     ) -> "DI":
+        initiator = context.initiator if initiator is _Unset.value else initiator
+        origin = context.origin if origin is _Unset.value else origin
         target_user = self.target.user
         target_chat = self.target.chat
         user = target_user if user is _Unset.value else user
@@ -444,11 +443,7 @@ class DI:
         if initiator is not context.initiator or origin is not context.origin or membership is not context.membership:
             context = replace(context, initiator = initiator, origin = origin, membership = membership)
 
-        # release only after lookups finish, then bind the snapshots to the child
-        if release:
-            self.release_context()
-
-        child = self.clone()
+        child = self.__create_child(self._db)
         child._context = context
         if user is not target_user or chat is not target_chat:
             child._target = InteractionTarget(user = user, chat = chat)
@@ -467,92 +462,6 @@ class DI:
         """Return a fresh session scope managed by the SQL layer."""
         from db.sql import get_detached_session
         return get_detached_session()
-
-    def rollback_db_session(self) -> None:
-        if self.db.in_transaction():
-            self.db.rollback()
-
-    @property
-    def invoker_id(self) -> str:
-        if self._invoker_id is None:
-            raise InternalError("Invoker ID not provided", DI_DEPENDENCY_NOT_MET)
-        return self._invoker_id
-
-    @property
-    def invoker_chat_id(self) -> str:
-        if self._invoker_chat_id is None:
-            raise InternalError("Invoker chat ID not provided", DI_DEPENDENCY_NOT_MET)
-        return self._invoker_chat_id
-
-    @property
-    def invoker(self) -> User:
-        if self._invoker is None:
-            try:
-                self._invoker = self.authorization_service.validate_user(self.invoker_id)
-            except Exception as e:
-                raise InternalError(f"Invoker validation failed: {e}", DI_DEPENDENCY_NOT_MET) from e
-        return self._invoker
-
-    @property
-    def invoker_chat(self) -> ChatConfig | None:
-        if self._invoker_chat_id is not None and self._invoker_chat is None:
-            try:
-                self._invoker_chat = self.authorization_service.validate_chat(self.invoker_chat_id)
-            except Exception as e:
-                raise InternalError(f"Invoker chat validation failed: {e}", DI_DEPENDENCY_NOT_MET) from e
-        return self._invoker_chat
-
-    @property
-    def invoker_chat_type(self) -> ChatConfigDB.ChatType | None:
-        if self.invoker_chat is not None:
-            return self.invoker_chat.chat_type
-        return None
-
-    def require_invoker_chat(self) -> ChatConfig:
-        if self.invoker_chat is None:
-            raise InternalError("Chat context is required for this operation", DI_DEPENDENCY_NOT_MET)
-        return self.invoker_chat
-
-    def require_invoker_chat_type(self) -> ChatConfigDB.ChatType:
-        if self.invoker_chat_type is None:
-            raise InternalError("Chat type is required for this operation", DI_DEPENDENCY_NOT_MET)
-        return self.invoker_chat_type
-
-    # === Dynamic injections ===
-
-    def inject_db_session(self, db: Session) -> None:
-        """Attach the initial session, leaving its lifetime under the caller's control."""
-        if self._db is not None:
-            raise InternalError("Database session already provided; clone DI to use another session", DI_DEPENDENCY_NOT_MET)
-        self._db = db
-
-    def inject_invoker_id(self, invoker_id: str | None):
-        self._invoker_id = invoker_id
-        if self._invoker and self._invoker.id.hex != invoker_id:
-            self._invoker = None
-
-    def inject_invoker(self, invoker: User | None):
-        if not invoker:
-            self._invoker = None
-            self._invoker_id = None
-            return
-        self._invoker = invoker
-        if not self._invoker_id or self._invoker_id != invoker.id:
-            self._invoker_id = invoker.id.hex
-
-    def inject_invoker_chat_id(self, invoker_chat_id: str | None):
-        self._invoker_chat_id = invoker_chat_id
-        if self._invoker_chat and self._invoker_chat.chat_id.hex != invoker_chat_id:
-            self._invoker_chat = None
-
-    def inject_invoker_chat(self, invoker_chat: ChatConfig | None):
-        if not invoker_chat:
-            self._invoker_chat = None
-            self._invoker_chat_id = None
-            return
-        self._invoker_chat = invoker_chat
-        if not self._invoker_chat_id or self._invoker_chat_id != invoker_chat.chat_id.hex:
-            self._invoker_chat_id = invoker_chat.chat_id.hex
 
     # === SDKs ===
 
@@ -866,6 +775,14 @@ class DI:
     # === Controllers ===
 
     @property
+    @dependency(cache = "_attachments_controller")
+    def attachments_controller(self) -> "AttachmentsController":
+        if self._attachments_controller is None:
+            from api.attachments_controller import AttachmentsController
+            self._attachments_controller = AttachmentsController(self)
+        return self._attachments_controller
+
+    @property
     @dependency(cache = "_settings_controller")
     def settings_controller(self) -> "SettingsController":
         if self._settings_controller is None:
@@ -1000,10 +917,7 @@ class DI:
     def base_chat_langchain_model(self, configured_tool: ConfiguredTool) -> "BaseChatModel":
         from features.llm import langchain_factory
 
-        membership = None
-        if self._invoker_id is not None and (chat := self.invoker_chat) is not None:
-            membership = self.chat_membership_service.get(self.invoker.id, chat.chat_id)
-        return langchain_factory.create(configured_tool, membership)
+        return langchain_factory.create(configured_tool, self.context.membership)
 
     @dependency()
     def chat_langchain_model(
@@ -1017,7 +931,7 @@ class DI:
             self.usage_tracking_service,
             self.spending_service,
             configured_tool,
-            self.rollback_db_session,
+            self.release_context,
         )
 
     @dependency()
@@ -1035,7 +949,7 @@ class DI:
             tracking_service = self.usage_tracking_service,
             spending_service = self.spending_service,
             configured_tool = configured_tool,
-            rollback_db_session = self.rollback_db_session,
+            release_context = self.release_context,
         )
         return model
 
@@ -1068,7 +982,7 @@ class DI:
             self.usage_tracking_service,
             self.spending_service,
             configured_tool,
-            self.rollback_db_session,
+            self.release_context,
             output_image_sizes,
             input_image_sizes,
             output_video_size,
@@ -1106,7 +1020,7 @@ class DI:
             self.usage_tracking_service,
             self.spending_service,
             configured_tool,
-            self.rollback_db_session,
+            self.release_context,
             output_image_sizes,
             input_image_sizes,
         )
@@ -1153,7 +1067,7 @@ class DI:
             self.usage_tracking_service,
             self.spending_service,
             configured_tool,
-            self.rollback_db_session,
+            self.release_context,
             output_image_sizes,
             input_image_sizes,
         )

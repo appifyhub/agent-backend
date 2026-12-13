@@ -34,8 +34,8 @@ from sqlalchemy.orm import Session
 from xai_sdk import Client as XAISDKClient
 
 from db.model.base import BaseModel
-from di.di import DEFAULT_CONTEXT, DI
-from di.execution_context import InteractionContext, InteractionTarget
+from di.di import DI
+from di.execution_context import InteractionClient, InteractionContext, InteractionTarget, InteractionType
 from di.interception import DependencyRequest, DIInterceptor
 from features.chat.attachment.storage.attachment_storage import AttachmentStorage
 from features.chat.attachment.storage.local_attachment_storage import LOCAL_ATTACHMENT_STORAGE_ROOT, LocalAttachmentStorage
@@ -168,11 +168,7 @@ def _sqlite_session(path: Path) -> Generator[Session, None, None]:
 
 
 @contextmanager
-def di_for_tests(
-    interceptor: DIInterceptor | None = None,
-    invoker_id: str | None = None,
-    invoker_chat_id: str | None = None,
-) -> Generator[DI, None, None]:
+def di_for_tests(interceptor: DIInterceptor | None = None) -> Generator[DI, None, None]:
     """Yield a production DI with an isolated SQLite database and temporary local storage.
 
     Use with di_for_tests() as di, or self.enterContext(di_for_tests()) in unittest.
@@ -188,8 +184,8 @@ def di_for_tests(
 
     Seed and query through this DI's repositories. The helper leaves production
     db.sql globals untouched. DI.new_session() opens an independent session on the
-    same database; pass it to clone(db = ...) when a separate scope is needed.
-    Close that scope with a context manager before the environment exits.
+    same database; pass it to with_session(db) when a separate scope is needed.
+    Close that session with a context manager before the environment exits.
     A temporary constructor hook supplies the context-local interceptor to the real
     DI initializer. Fresh instances inherit it in asyncio tasks and asyncio.to_thread
     workers without inheriting a session. Production DI has no ambient interceptor.
@@ -240,29 +236,27 @@ def di_for_tests(
         @wraps(original_init)
         def initialize_di(
             di: DI,
+            context: InteractionContext,
             db: Session | None = None,
-            invoker_id: str | None = None,
-            invoker_chat_id: str | None = None,
+            initiator_id: str | UUID | None = None,
+            origin_chat_id: str | UUID | None = None,
             interceptor: DIInterceptor | None = None,
-            context: InteractionContext = DEFAULT_CONTEXT,
             target: InteractionTarget = InteractionTarget(),
             target_user_id: str | UUID | None = None,
+            target_chat_id: str | UUID | None = None,
         ) -> None:
             original_init(
                 di,
-                db = db,
-                invoker_id = invoker_id,
-                invoker_chat_id = invoker_chat_id,
-                interceptor = interceptor if interceptor is not None else context_local_interceptor.get(),
                 context = context,
+                db = db,
+                initiator_id = initiator_id,
+                origin_chat_id = origin_chat_id,
+                interceptor = interceptor if interceptor is not None else context_local_interceptor.get(),
                 target = target,
                 target_user_id = target_user_id,
+                target_chat_id = target_chat_id,
             )
 
         resources.enter_context(patch.object(DI, "__init__", new = initialize_di))
         resources.callback(context_local_interceptor.reset, context_local_interceptor.set(resolve))
-        yield DI(
-            db = db,
-            invoker_id = invoker_id,
-            invoker_chat_id = invoker_chat_id,
-        )
+        yield DI(context = InteractionContext(InteractionType.direct, InteractionClient.internal), db = db)

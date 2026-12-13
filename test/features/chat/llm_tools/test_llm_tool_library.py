@@ -23,8 +23,7 @@ class LLMToolLibraryConfirmationTest(TestCase):
             whatsapp_user_id = None,
             connect_key = "RECIPIENT-KEY",
         ))
-        self.di.inject_invoker(sender)
-        self.di.inject_invoker_chat(stubs.domain.chat_config())
+        self.di = self.di.with_context(initiator = sender, origin = stubs.domain.chat_config())
         self.di.chat_membership_service.save(stubs.domain.chat_membership(user_id = sender.id))
         self.sender_id = sender.id
         self.recipient_handle = recipient.telegram_username

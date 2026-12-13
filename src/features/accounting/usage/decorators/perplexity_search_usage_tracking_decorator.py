@@ -18,7 +18,7 @@ class PerplexitySearchUsageTrackingDecorator:
     __tracking_service: UsageTrackingService
     __spending_service: SpendingService
     __configured_tool: ConfiguredTool
-    __rollback_db_session: Callable[[], None]
+    __release_context: Callable[[], None]
 
     def __init__(
         self,
@@ -26,17 +26,17 @@ class PerplexitySearchUsageTrackingDecorator:
         tracking_service: UsageTrackingService,
         spending_service: SpendingService,
         configured_tool: ConfiguredTool,
-        rollback_db_session: Callable[[], None],
+        release_context: Callable[[], None],
     ):
         self.__wrapped_responses = wrapped_responses
         self.__tracking_service = tracking_service
         self.__spending_service = spending_service
         self.__configured_tool = configured_tool
-        self.__rollback_db_session = rollback_db_session
+        self.__release_context = release_context
 
     def create(self, **kwargs: Any) -> ResponseCreateResponse:
         self.__spending_service.validate_pre_flight(self.__configured_tool, kwargs["max_output_tokens"], str(kwargs["input"]))
-        self.__rollback_db_session()
+        self.__release_context()
         start_time = time()
         try:
             response: ResponseCreateResponse = self.__wrapped_responses.create(**kwargs)

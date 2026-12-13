@@ -59,7 +59,7 @@ class CliNotifyServiceTest(TestCase):
         http = cast(FakeHTTPClient, self.di.http_client())
         self.downloads = http.responses[re.compile(re.escape(config.public_api_base_url) + r"/attachments/public/[^/]+")]
         self.owner = self.di.user_repo.save(stubs.domain.user())
-        self.di.inject_invoker(self.owner)
+        self.di = self.di.with_context(initiator = self.owner)
         self.service = self.di.cli_notify_service
         self.telegram = cast(FakeTelegramBotAPI, self.di.telegram_bot_api)
         self.whatsapp = cast(FakeWhatsAppBotAPI, self.di.whatsapp_bot_api)
@@ -118,12 +118,10 @@ platforms:
             self.telegram.members[(external_id, str(self.owner.telegram_user_id))] = member
         return chat
 
-    def __service_for(self, invoker: User | None) -> CliNotifyService:
-        if invoker is None:
+    def __service_for(self, initiator: User | None) -> CliNotifyService:
+        if initiator is None:
             return self.service
-        invoker_di = self.di.clone()
-        invoker_di.inject_invoker(invoker)
-        return invoker_di.cli_notify_service
+        return self.di.with_context(initiator = initiator).cli_notify_service
 
     def __notify_user(
         self,
@@ -132,7 +130,7 @@ platforms:
         user: User | None = None,
         attachments: list[tuple[Path, str]] | None = None,
     ) -> CliNotifyService.DeliveryResult:
-        return self.__service_for(user).notify_invoker(HOSTNAME, message, platform, attachments)
+        return self.__service_for(user).notify_initiator(HOSTNAME, message, platform, attachments)
 
     def __notify_chat(
         self, chat_id: str | UUID, message: str = "Build finished", user: User | None = None,
@@ -526,7 +524,7 @@ platforms:
         self.assertEqual(sent["caption"], USERNAME_PREFIX + "Build finished")
 
         with self.di.new_session() as db:
-            read_di = self.di.clone(db = db)
+            read_di = self.di.with_session(db)
             [message] = read_di.chat_message_repo.get_latest_by_chat(chat.chat_id)
             self.assertEqual(message.author_id, resolve_agent_user(chat.chat_type).id)
             self.assertIn(USERNAME_PREFIX + "Build finished", message.text)

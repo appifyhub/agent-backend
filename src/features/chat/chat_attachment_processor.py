@@ -54,7 +54,7 @@ class ChatAttachmentProcessor:
         self.__di = di
         log.d(
             f"Validating {len(attachment_ids or [])} attachment IDs "
-            f"and {len(urls or [])} URLs in chat '{self.__di.invoker_chat_id}'",
+            f"and {len(urls or [])} URLs in chat '{di.context.origin.chat_id.hex if di.context.origin and di.context.origin.chat_id else None}'",  # ruff: ignore[line-too-long]
         )
         self.__attachments = self.__di.chat_attachment_service.resolve_attachments(attachment_ids, urls)
 

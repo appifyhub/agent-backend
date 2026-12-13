@@ -116,9 +116,9 @@ def respond_with_summary(payload: ReleaseOutputPayload, di: DI) -> dict:
 
     # then summarize for each of the languages (with a translations cache)
     for chat in subscribed_chats:
-        scoped_di = di.clone(invoker_chat_id = chat.chat_id.hex)
+        scoped_di = di.with_target(chat = chat)
         try:
-            scoped_di.spending_service.validate_message_delivery_pre_flight(chat, scoped_di.invoker.id)
+            scoped_di.spending_service.validate_message_delivery_pre_flight(chat, scoped_di.context.initiator.id)
             summary = translations.get(chat.language_name, chat.language_iso_code)
             if not summary:
                 tool = scoped_di.tool_choice_resolver.require_tool(
@@ -140,7 +140,7 @@ def respond_with_summary(payload: ReleaseOutputPayload, di: DI) -> dict:
 
         # we need to notify each chat of the summary
         try:
-            scoped_di.platform_bot_sdk().send_text_message(str(chat.external_id), summary)
+            scoped_di.platform_bot_sdk().send_text_message(scoped_di.target.chat, summary)
             result.chats_notified += 1
         except Exception as e:
             log.w(f"Chat notification failed for chat #{chat.chat_id}", e)

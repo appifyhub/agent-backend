@@ -32,7 +32,7 @@ class SponsorshipsControllerTest(TestCase):
             connect_key = "RECEIVER-KEY",
             is_invited_to_start = False,
         ))
-        self.di.inject_invoker(self.sponsor)
+        self.di = self.di.with_context(initiator = self.sponsor)
         self.controller = self.di.sponsorships_controller
 
     def test_fetch_sponsorships_success_with_sponsorships(self):
@@ -79,10 +79,11 @@ class SponsorshipsControllerTest(TestCase):
         self.assertIsNone(result["sponsorships"][0]["accepted_at"])
 
     def test_fetch_sponsorships_success_with_developer_user(self):
-        self.di.inject_invoker(self.di.user_repo.save(replace(self.sponsor, group = UserDB.Group.developer)))
+        developer = self.di.user_repo.save(replace(self.sponsor, group = UserDB.Group.developer))
+        controller = self.di.with_context(initiator = developer).sponsorships_controller
         self.di.sponsorship_repo.save(stubs.domain.sponsorship())
 
-        result = self.controller.fetch_sponsorships(self.sponsor.id.hex)
+        result = controller.fetch_sponsorships(developer.id.hex)
 
         self.assertEqual(len(result["sponsorships"]), 1)
         self.assertEqual(result["max_sponsorships"], config.max_users)
@@ -150,9 +151,9 @@ class SponsorshipsControllerTest(TestCase):
 
     def test_unsponsor_self_success(self):
         self.di.sponsorship_repo.save(stubs.domain.sponsorship())
-        self.di.inject_invoker(self.receiver)
+        controller = self.di.with_context(initiator = self.receiver).sponsorships_controller
 
-        self.controller.unsponsor_self(self.receiver.id.hex)
+        controller.unsponsor_self(self.receiver.id.hex)
 
         self.assertEqual(self.di.sponsorship_repo.get_all_by_receiver(self.receiver.id), [])
 

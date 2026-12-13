@@ -49,8 +49,7 @@ class LangchainModelBudgetTest(TestCase):
         user = di.user_repo.save(domain.user())
         chat = di.chat_config_repo.save(domain.chat_config())
         di.chat_membership_repo.save(domain.chat_membership(user_id = user.id, chat_id = chat.chat_id, max_output_tokens = 100))
-        di.inject_invoker_id(user.id.hex)
-        di.inject_invoker_chat_id(chat.chat_id.hex)
+        di = di.with_context(initiator = user, origin = chat)
 
         self.assertEqual(cast(ChatOpenAI, di.base_chat_langchain_model(tool)).max_tokens, 150)
 

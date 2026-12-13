@@ -49,7 +49,7 @@ class CliVersionService:
             self._di.tools_cache_repo.save(entry)
             return version
         except SQLAlchemyError:
-            self._di.rollback_db_session()
+            self._di.release_context()
             return None
 
     def _fetch_version(self, url: str) -> str | None:

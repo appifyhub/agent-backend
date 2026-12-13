@@ -35,11 +35,10 @@ class AIWebSearchPerplexityTest(TestCase):
         interceptor = FakeInterceptor()
         interceptor.register_factory(BaseChatModel, lambda request: request.factory(request.di, *request.args, **request.kwargs))
         self.di = self.enterContext(di_for_tests(interceptor))
-        invoker = self.di.user_repo.save(domain.user(credit_balance = 100.0))
-        self.di.inject_invoker(invoker)
-        self.di.inject_invoker_chat(domain.chat_config())
+        initiator = self.di.user_repo.save(domain.user(credit_balance = 100.0))
+        self.di = self.di.with_context(initiator = initiator, origin = domain.chat_config())
         self.tool = domain.configured_tool(
-            definition = SONAR, purpose = ToolType.search, payer_id = invoker.id, uses_credits = True,
+            definition = SONAR, purpose = ToolType.search, payer_id = initiator.id, uses_credits = True,
         )
         self.http = cast(FakeHTTPClient, self.di.http_client())
         self.enterContext(patch.object(HTTPTransport, "handle_request", side_effect = self.__handle_sdk_request))
@@ -116,7 +115,7 @@ class AIWebSearchGoogleTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(domain.user())
+        self.di = self.di.with_context(initiator = domain.user())
         self.tool = domain.configured_tool(definition = GEMINI_3_8_FLASH, purpose = ToolType.search)
         self.client = cast(FakeGoogleAIClient, self.di.base_google_ai_client(self.tool.token.get_secret_value()))
 
@@ -163,8 +162,7 @@ class AIWebSearchXAITest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(domain.user())
-        self.di.inject_invoker_chat(domain.chat_config())
+        self.di = self.di.with_context(initiator = domain.user(), origin = domain.chat_config())
         self.tool = domain.configured_tool(definition = GROK_4_3, purpose = ToolType.search)
         self.client = cast(FakeXAIClient, self.di.base_x_ai_client(self.tool))
 

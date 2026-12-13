@@ -40,13 +40,10 @@ class SmartVideoGeneratorTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(self.di.user_repo.save(stubs.domain.user(
-            tool_choice_videos_gen = VIDEO_GEN_P_VIDEO.id,
-        )))
-        self.di.inject_invoker_chat(self.di.chat_config_repo.save(stubs.domain.chat_config(external_id = "12345")))
-        self.di.chat_membership_repo.save(
-            stubs.domain.chat_membership(user_id = self.di.invoker.id, chat_id = self.di.require_invoker_chat().chat_id),
-        )
+        initiator = self.di.user_repo.save(stubs.domain.user(tool_choice_videos_gen = VIDEO_GEN_P_VIDEO.id))
+        origin = self.di.chat_config_repo.save(stubs.domain.chat_config(external_id = "12345"))
+        self.di.chat_membership_repo.save(stubs.domain.chat_membership(user_id = initiator.id, chat_id = origin.chat_id))
+        self.di = self.di.with_context(initiator = initiator, origin = origin).with_target(chat = origin)
         self.copywriter_tool = stubs.domain.configured_tool(definition = GPT_6_LUNA, purpose = ToolType.copywriting)
         self.video_tool = stubs.domain.configured_tool(
             definition = VIDEO_GEN_P_VIDEO,
@@ -65,7 +62,10 @@ class SmartVideoGeneratorTest(TestCase):
         # plain threads need the test context; their real worker bodies still execute
         self.enterContext(patch.object(smart_video_generator, "Thread", new = self.workers.create))
         self.addCleanup(self.workers.finish)
-        self.generator = self.di.smart_video_generator(
+        self.generator = self.__create_generator(self.di)
+
+    def __create_generator(self, di: DI) -> SmartVideoGenerator:
+        return di.smart_video_generator(
             raw_prompt = "Make them shake hands",
             attachment_ids = [],
             urls = [],
@@ -150,13 +150,13 @@ class SmartVideoGeneratorTest(TestCase):
         self.assertEqual([attachment.id for attachment in references], ["first"])
 
     def test_execute_stops_before_screenwriting_when_preflight_fails(self):
-        self.di.user_repo.save(replace(self.di.invoker, credit_balance = -1))
+        self.di.user_repo.save(replace(self.di.context.initiator, credit_balance = -1))
         generator = self.di.smart_video_generator(
             raw_prompt = "Make them shake hands",
             attachment_ids = [],
             urls = [],
             configured_copywriter_tool = self.copywriter_tool,
-            configured_video_gen_tool = replace(self.video_tool, uses_credits = True, payer_id = self.di.invoker.id),
+            configured_video_gen_tool = replace(self.video_tool, uses_credits = True, payer_id = self.di.context.initiator.id),
         )
 
         with self.assertRaises(ValidationError) as context:
@@ -219,6 +219,8 @@ class SmartVideoGeneratorTest(TestCase):
         self.assertEqual(len(messages), 1)
         self.assertGreater(len(messages[0]["content"]), 0)
         self.assertEqual(messages[0]["metadata"].video_codecs, ("h264",))
+        records = self.di.usage_record_repo.get_by_user(self.di.context.initiator.id, tool_id = self.video_tool.definition.id)
+        self.assertEqual([(r.user_id, r.chat_id) for r in records], [(self.di.context.initiator.id, self.di.context.origin.chat_id)])  # ruff: ignore[line-too-long]
         acquired = 0
         try:
             while smart_video_generator.VIDEO_GENERATION_SLOTS.acquire(blocking = False):
@@ -253,22 +255,21 @@ class SmartVideoGeneratorTest(TestCase):
 
     def test_background_worker_logs_error_and_skips_unfunded_failure_notification(self):
         user = self.di.user_repo.save(replace(
-            self.di.invoker,
+            self.di.context.initiator,
             whatsapp_user_id = "15551234567",
         ))
         chat = self.di.chat_config_repo.save(replace(
-            self.di.require_invoker_chat(),
+            self.di.context.origin,
             chat_type = ChatConfigDB.ChatType.whatsapp,
             external_id = user.whatsapp_user_id,
         ))
-        self.di.inject_invoker(user)
-        self.di.inject_invoker_chat(chat)
         self.di.chat_membership_repo.save(stubs.domain.chat_membership(user_id = user.id, chat_id = chat.chat_id))
         self.provider.predictions.responses.clear()
         self.provider.predictions.responses.append(ExternalServiceError("Provider unavailable", VIDEO_GENERATION_FAILED))
         bot = cast(FakeWhatsAppBotAPI, self.di.whatsapp_bot_api)
 
-        self.generator.execute()
+        di = self.di.with_context(initiator = user, origin = chat).with_target(chat = chat)
+        self.__create_generator(di).execute()
         self.di.user_repo.save(replace(user, credit_balance = 0.0))
         with patch.object(smart_video_generator.log, "e") as error_log:
             self.workers.finish()

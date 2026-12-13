@@ -20,7 +20,7 @@ from features.chat.dev_announcements_service import DevAnnouncementsService
 from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.intelligence_presets import default_tool_for
 from features.images.smart_image_generator import SmartImageGenerator
-from features.integrations.integrations import add_messaging_frequency_warning, resolve_private_chat_id
+from features.integrations.integrations import add_messaging_frequency_warning, require_platform_chat, resolve_private_chat_id
 from features.social_cards.social_card_models import SocialCardMode
 from features.social_cards.social_card_orchestrator import SocialCardOrchestrator
 from features.support.user_support_service import UserSupportService
@@ -240,10 +240,10 @@ def set_up_asset_price_alert(di: DI, asset: str, currency: str, threshold_percen
         asset_type: [optional] One of 'fiat', 'crypto', or 'stock'
     """
     try:
-        service = di.asset_alert_service(di.invoker_chat_id)
+        service = di.asset_alert_service(target_chat_id = di.target.chat.chat_id.hex)
         alert = service.create_alert(asset, currency, threshold_percent, asset_type)
         response_data: dict[str, Any] = {"created_alert_data": alert.model_dump(mode = "json")}
-        add_messaging_frequency_warning(response_data, di.invoker_chat_type)
+        add_messaging_frequency_warning(response_data, di.target.chat.chat_type)
         return __success(response_data)
     except Exception as e:
         return __error(e)
@@ -259,7 +259,7 @@ def remove_asset_price_alert(di: DI, asset: str, currency: str, asset_type: str 
         asset_type: [optional] One of 'fiat', 'crypto', or 'stock'
     """
     try:
-        service = di.asset_alert_service(di.invoker_chat_id)
+        service = di.asset_alert_service(target_chat_id = di.target.chat.chat_id.hex)
         alert = service.delete_alert(asset, currency, asset_type)
         deleted_alert_data = alert.model_dump(mode = "json") if alert else None
         return __success({"deleted_alert_data": deleted_alert_data})
@@ -275,7 +275,7 @@ def list_asset_price_alerts(di: DI) -> str:
         None.
     """
     try:
-        service = di.asset_alert_service(di.invoker_chat_id)
+        service = di.asset_alert_service(target_chat_id = di.target.chat.chat_id.hex)
         alerts = service.get_active_alerts()
         return __success({"alerts": [alert.model_dump(mode = "json") for alert in alerts]})
     except Exception as e:
@@ -402,11 +402,13 @@ def configure_settings(
     """
     try:
         settings_link = di.settings_controller.create_settings_link(raw_settings_type).settings_link
-        platform_private_chat_id = resolve_private_chat_id(di.invoker, di.require_invoker_chat_type())
+        platform_private_chat_id = resolve_private_chat_id(di.context.initiator, di.context.origin.chat_type)
         if not platform_private_chat_id:
             return __error("Author has no private chat with the agent; cannot send settings link")
-        di.platform_bot_sdk().send_button_link(platform_private_chat_id, settings_link)
-        if di.require_invoker_chat().is_private:
+        target_chat = require_platform_chat(platform_private_chat_id, di.context.origin.chat_type, di)
+        delivery_di = di.with_target(chat = target_chat)
+        delivery_di.platform_bot_sdk().send_button_link(delivery_di.target.chat, settings_link)
+        if di.context.origin.is_private:
             return __success({"next_step": "Notify the user to click on the settings link above"})
         else:
             return __success({"next_step": "Notify the user that the link was sent to their private chat"})
@@ -427,10 +429,12 @@ def read_help_and_features(
     """
     try:
         help_link = di.settings_controller.create_help_link()
-        platform_private_chat_id = resolve_private_chat_id(di.invoker, di.require_invoker_chat_type())
+        platform_private_chat_id = resolve_private_chat_id(di.context.initiator, di.context.origin.chat_type)
         if not platform_private_chat_id:
             return __error("Author has no private chat with the agent; cannot send settings link")
-        di.platform_bot_sdk().send_button_link(platform_private_chat_id, help_link)
+        target_chat = require_platform_chat(platform_private_chat_id, di.context.origin.chat_type, di)
+        delivery_di = di.with_target(chat = target_chat)
+        delivery_di.platform_bot_sdk().send_button_link(delivery_di.target.chat, help_link)
         return __success({"next_step": "Notify the user that the link was sent to their private chat"})
     except Exception as e:
         return __error(e)
@@ -441,7 +445,7 @@ def get_version(di: DI) -> str:
     Checks the current version of the agent (the latest version available to the users).
     """
     try:
-        log.t(f"Getting version for chat '{di.invoker_chat_id}'")
+        log.t(f"Getting version for chat '{di.context.origin.chat_id.hex}'")
         configured_tool = di.tool_choice_resolver.require_tool(ChatAgent.TOOL_TYPE, default_tool_for(ChatAgent.TOOL_TYPE))
         return __success(
             {
@@ -466,10 +470,10 @@ def connect_profiles(di: DI, connect_key: str) -> str:
         connect_key: [mandatory] The connect key from the other profile that you want to connect with
     """
     try:
-        result, message = di.profile_connect_service.connect_profiles(di.invoker, connect_key)
-        if result == di.profile_connect_service.Result.failure:
-            raise InternalError(message, PROFILE_CONNECT_FAILED)
-        return __success({"status": "success", "message": message})
+        result = di.profile_connect_service.connect_profiles(di.context.initiator, connect_key)
+        if result.status == di.profile_connect_service.Status.failure:
+            raise InternalError(result.message, PROFILE_CONNECT_FAILED)
+        return __success({"status": "success", "message": result.message})
     except Exception as e:
         return __error(e)
 
@@ -482,13 +486,13 @@ def check_usage_and_balance(di: DI) -> str:
         None.
     """
     try:
-        if di.invoker.has_any_api_key() and di.invoker.credit_balance > 0:
+        if di.context.initiator.has_any_api_key() and di.context.initiator.credit_balance > 0:
             usage_model = "API keys and credits"
-        elif di.invoker.has_any_api_key():
+        elif di.context.initiator.has_any_api_key():
             usage_model = "API keys only"
         else:
             usage_model = "Credits only"
-        records = di.usage_record_repo.get_by_user(di.invoker.id, limit = 5)
+        records = di.usage_record_repo.get_by_user(di.context.initiator.id, limit = 5)
         recent_usage = [
             {
                 "tool": record.tool.name,
@@ -500,7 +504,7 @@ def check_usage_and_balance(di: DI) -> str:
         ]
         return __success({
             "usage_model": usage_model,
-            "credit_balance": di.invoker.credit_balance,
+            "credit_balance": di.context.initiator.credit_balance,
             "recent_usage": recent_usage,
             "next_step": "Offer to the user to open settings and inspect usage in detail",
         })
@@ -523,11 +527,10 @@ def transfer_credits_to_user(
         note: [optional] An optional note or reason for the transfer
     """
     try:
-        chat_type = di.require_invoker_chat_type()
         di.credit_transfer_service.transfer_credits(
-            sender_id = di.invoker.id,
+            sender_id = di.context.initiator.id,
             recipient_handle = recipient_handle,
-            chat_type = chat_type,
+            chat_type = di.context.origin.chat_type,
             amount = float(amount),
             note = note,
         )
@@ -562,14 +565,11 @@ def render_social_post(di: DI, url: str, mode: str | None = None) -> str:
             default_tool_for(SocialCardOrchestrator.VISION_TOOL_TYPE),
         )
         result = di.social_card_orchestrator(social_api_tools, vision_tool).execute(url, requested_mode)
-        invoker_chat = di.require_invoker_chat()
-        chat_id = int(invoker_chat.external_id or "-1")
         if result.mode == SocialCardMode.VIDEO:
-            di.platform_bot_sdk().smart_send_video(media_mode = invoker_chat.media_mode, chat_id = chat_id, video_url = result.public_url)
+            di.platform_bot_sdk().smart_send_video(di.target.chat, result.public_url)
         elif result.mode == SocialCardMode.IMAGE:
             di.platform_bot_sdk().smart_send_photo(
-                media_mode = invoker_chat.media_mode,
-                chat_id = chat_id,
+                target_chat = di.target.chat,
                 photo_url = result.public_url,
                 thumbnail = result.public_url,
             )
@@ -650,7 +650,7 @@ class LLMToolLibrary:
         self._di = di
         self._impls = {}
         self._wrapped_tools = {}
-        is_developer = di.invoker.group >= UserDB.Group.developer
+        is_developer = di.context.initiator.group >= UserDB.Group.developer
         for name, func in ALL_LLM_TOOLS.items():
             if name in _DEVELOPER_ONLY_TOOLS and not is_developer:
                 continue
@@ -683,7 +683,7 @@ class LLMToolLibrary:
             return None
         if tool_name in _SENSITIVE_TOOLS:
             normalized = json.dumps(args, sort_keys = True) if isinstance(args, dict) else str(args)
-            cache_key = ToolsCache.create_key(_PENDING_INTENT_PREFIX, f"{self._di.require_invoker_chat().chat_id}|{self._di.invoker.id}|{tool_name}")
+            cache_key = ToolsCache.create_key(_PENDING_INTENT_PREFIX, f"{self._di.context.origin.chat_id}|{self._di.context.initiator.id}|{tool_name}")
             pending = self._di.tools_cache_repo.get(cache_key)
             if pending and not pending.is_expired() and pending.value == normalized:
                 self._di.tools_cache_repo.delete(cache_key)

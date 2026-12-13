@@ -29,10 +29,9 @@ class WebFetcherTest(TestCase):
         for name, value in {"web_retries": 1, "web_retry_delay_s": 0, "web_timeout_s": 1}.items():
             self.addCleanup(setattr, config, name, getattr(config, name))
             setattr(config, name, value)
-        user = domain.user()
-        self.di = self.enterContext(di_for_tests(invoker_id = user.id.hex))
+        self.di = self.enterContext(di_for_tests())
+        self.di = self.di.with_context(initiator = self.di.user_repo.save(domain.user()))
         self.http = cast(FakeHTTPClient, self.di.http_client())
-        self.di.user_repo.save(user)
         self.cache_key = ToolsCache.create_key(
             CACHE_PREFIX,
             f"{simplify_url(DEFAULT_URL)}|{dumps(DEFAULT_HEADERS, sort_keys = True)}|{{}}",

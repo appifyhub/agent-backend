@@ -23,8 +23,14 @@ from features.social_cards.social_card_models import (
 from features.social_cards.theme import pick_theme
 from features.videos.video_file_utils import VIDEO_PREPARATION_SLOTS
 from util import log
-from util.error_codes import IMAGE_GENERATION_FAILED, MEDIA_DOWNLOAD_FAILED, TOOL_NOT_FOUND, WEB_FETCH_FAILED
-from util.errors import ExternalServiceError, NotFoundError, ServiceError, ValidationError
+from util.error_codes import (
+    IMAGE_GENERATION_FAILED,
+    MEDIA_DOWNLOAD_FAILED,
+    MISSING_CHAT_CONTEXT,
+    TOOL_NOT_FOUND,
+    WEB_FETCH_FAILED,
+)
+from util.errors import ConfigurationError, ExternalServiceError, NotFoundError, ServiceError, ValidationError
 
 
 class SocialCardOrchestrator:
@@ -39,6 +45,8 @@ class SocialCardOrchestrator:
         self.__api_tools = api_tools
         self.__vision_tool = vision_tool
         self.__di = di
+        if self.__di.context.origin is None:
+            raise ConfigurationError("An origin chat is required to generate a social card", MISSING_CHAT_CONTEXT)
 
     def execute(self, url: str, mode: SocialCardMode | None = None) -> SocialCardRenderResult:
         provider = self.__require_provider_for(url)
@@ -77,9 +85,8 @@ class SocialCardOrchestrator:
                 except ServiceError as e:
                     log.w("Dynamic social-card rendering failed; using static card", e)
 
-            chat = self.__di.require_invoker_chat()
             attachment = self.__di.chat_attachment_service.save(
-                attachment = ChatAttachment(chat_id = chat.chat_id, uploader_user_id = self.__di.invoker.id),
+                attachment = ChatAttachment(chat_id = self.__di.context.origin.chat_id, uploader_user_id = self.__di.context.initiator.id),  # ruff: ignore[line-too-long]
                 file_path = output_path,
             )
             public_url = self.__di.chat_attachment_service.create_public_url(attachment).url

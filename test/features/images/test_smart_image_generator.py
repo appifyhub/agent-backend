@@ -42,13 +42,10 @@ class SmartImageGeneratorTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(self.di.user_repo.save(stubs.domain.user(
-            tool_choice_images_gen = IMAGE_GROK_IMAGINE_2.id,
-        )))
-        self.di.inject_invoker_chat(self.di.chat_config_repo.save(stubs.domain.chat_config(external_id = "12345")))
-        self.di.chat_membership_repo.save(
-            stubs.domain.chat_membership(user_id = self.di.invoker.id, chat_id = self.di.require_invoker_chat().chat_id),
-        )
+        initiator = self.di.user_repo.save(stubs.domain.user(tool_choice_images_gen = IMAGE_GROK_IMAGINE_2.id))
+        origin = self.di.chat_config_repo.save(stubs.domain.chat_config(external_id = "12345"))
+        self.di.chat_membership_repo.save(stubs.domain.chat_membership(user_id = initiator.id, chat_id = origin.chat_id))
+        self.di = self.di.with_context(initiator = initiator, origin = origin).with_target(chat = origin)
         self.copywriter_tool = stubs.domain.configured_tool(definition = GPT_6_LUNA, purpose = ToolType.copywriting)
         self.image_tool = stubs.domain.configured_tool(
             definition = IMAGE_GROK_IMAGINE_2,
@@ -67,7 +64,10 @@ class SmartImageGeneratorTest(TestCase):
         # plain threads need the test context; their real worker bodies still execute
         self.enterContext(patch.object(smart_image_generator, "Thread", new = self.workers.create))
         self.addCleanup(self.workers.finish)
-        self.generator = self.di.smart_image_generator(
+        self.generator = self.__create_generator(self.di)
+
+    def __create_generator(self, di: DI) -> SmartImageGenerator:
+        return di.smart_image_generator(
             raw_prompt = "Make them shake hands",
             attachment_ids = [],
             urls = [],
@@ -153,13 +153,13 @@ class SmartImageGeneratorTest(TestCase):
         self.assertEqual([attachment.id for attachment in references], list(attachment_ids[:5]))
 
     def test_execute_stops_before_upscaling_when_preflight_fails(self):
-        self.di.user_repo.save(replace(self.di.invoker, credit_balance = -1))
+        self.di.user_repo.save(replace(self.di.context.initiator, credit_balance = -1))
         generator = self.di.smart_image_generator(
             raw_prompt = "Make them shake hands",
             attachment_ids = [],
             urls = [],
             configured_copywriter_tool = self.copywriter_tool,
-            configured_image_gen_tool = replace(self.image_tool, uses_credits = True, payer_id = self.di.invoker.id),
+            configured_image_gen_tool = replace(self.image_tool, uses_credits = True, payer_id = self.di.context.initiator.id),
         )
 
         with self.assertRaises(ValidationError) as context:
@@ -223,6 +223,8 @@ class SmartImageGeneratorTest(TestCase):
         self.assertIn("photo_url", messages[0])
         attachments = self.di.chat_attachment_service.resolve_image_attachments([], [messages[0]["photo_url"]])
         self.assertEqual(len(attachments), 1)
+        self.assertEqual(attachments[0].uploader_user_id, self.di.context.initiator.id)
+        self.assertEqual(attachments[0].chat_id, self.di.context.origin.chat_id)
         acquired = 0
         try:
             while smart_image_generator.IMAGE_GENERATION_SLOTS.acquire(blocking = False):
@@ -258,22 +260,21 @@ class SmartImageGeneratorTest(TestCase):
 
     def test_background_worker_logs_error_and_skips_unfunded_failure_notification(self):
         user = self.di.user_repo.save(replace(
-            self.di.invoker,
+            self.di.context.initiator,
             whatsapp_user_id = "15551234567",
         ))
         chat = self.di.chat_config_repo.save(replace(
-            self.di.require_invoker_chat(),
+            self.di.context.origin,
             chat_type = ChatConfigDB.ChatType.whatsapp,
             external_id = user.whatsapp_user_id,
         ))
-        self.di.inject_invoker(user)
-        self.di.inject_invoker_chat(chat)
         self.di.chat_membership_repo.save(stubs.domain.chat_membership(user_id = user.id, chat_id = chat.chat_id))
         self.provider.image.responses.clear()
         self.provider.image.responses.append(ExternalServiceError("Provider unavailable", IMAGE_GENERATION_FAILED))
         bot = cast(FakeWhatsAppBotAPI, self.di.whatsapp_bot_api)
 
-        self.generator.execute()
+        di = self.di.with_context(initiator = user, origin = chat).with_target(chat = chat)
+        self.__create_generator(di).execute()
         self.di.user_repo.save(replace(user, credit_balance = 0.0))
         with patch.object(smart_image_generator.log, "e") as error_log:
             self.workers.finish()

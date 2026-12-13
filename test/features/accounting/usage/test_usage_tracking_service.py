@@ -1,6 +1,6 @@
 from typing import cast
 from unittest import TestCase
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import stubs
 from util.di_utils import di_for_tests
@@ -21,9 +21,10 @@ class UsageTrackingServiceTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(stubs.domain.user())
-        self.di.inject_invoker_chat(stubs.domain.chat_config())
-        self.user_id = cast(UUID, self.di.invoker.id)
+        user = self.di.user_repo.save(stubs.domain.user())
+        chat = self.di.chat_config_repo.save(stubs.domain.chat_config())
+        self.di = self.di.with_context(initiator = user, origin = chat)
+        self.user_id = cast(UUID, user.id)
         self.payer_id = UUID("22222222-2222-4222-8222-b22222222222")
         self.service = self.di.usage_tracking_service
         self.addCleanup(setattr, config, "usage_maintenance_fee_credits", config.usage_maintenance_fee_credits)
@@ -53,7 +54,7 @@ class UsageTrackingServiceTest(TestCase):
 
         self.assertIsInstance(record, UsageRecord)
         self.assertEqual(record.user_id, self.user_id)
-        self.assertEqual(record.chat_id, self.di.invoker_chat.chat_id)
+        self.assertEqual(record.chat_id, self.di.context.origin.chat_id)
         self.assertEqual(record.tool.id, tool.id)
         self.assertEqual(record.tool.name, tool.name)
         self.assertEqual(record.tool.provider.id, tool.provider.id)
@@ -577,7 +578,8 @@ class UsageTrackingServiceTest(TestCase):
                 output_1m_tokens = 200,
             ),
         )
-        record = self.service.track_text_model(
+        target = self.di.chat_config_repo.save(stubs.domain.chat_config(chat_id = uuid4(), external_id = "other-chat"))
+        record = self.di.with_target(chat = target).usage_tracking_service.track_text_model(
             tool = tool,
             tool_purpose = ToolType.chat,
             runtime_seconds = 1,
@@ -587,6 +589,7 @@ class UsageTrackingServiceTest(TestCase):
             total_tokens = 100,
         )
         self.assertEqual(self.di.usage_record_repo.get_by_user(self.user_id), [record])
+        self.assertEqual(record.chat_id, self.di.context.origin.chat_id)
 
     def test_track_image_model_persists_to_repo(self):
         tool = stubs.domain.external_tool(cost_estimate = stubs.domain.cost_estimate(output_image_1k = 10))
@@ -706,6 +709,9 @@ class UsageTrackingServiceTest(TestCase):
         self.di.user_repo.save(stubs.domain.user(
             id = self.payer_id,
             full_name = "Payer User",
+            telegram_user_id = None,
+            whatsapp_user_id = None,
+            connect_key = "PAYER-KEY",
         ))
 
         tool = stubs.domain.external_tool(

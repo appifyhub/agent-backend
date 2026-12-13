@@ -18,7 +18,8 @@ class AttachmentsController:
         self.__di = di
 
     def stream_private_attachment(self, attachment_id: str) -> StreamingResponse:
-        attachment_stream = self.__di.chat_attachment_service.stream_attachment(attachment_id)
+        attachment = self.__di.chat_attachment_service.require_initiator_access(attachment_id)
+        attachment_stream = self.__di.chat_attachment_service.stream_attachment(attachment)
         return self.__to_response(attachment_stream)
 
     def stream_public_attachment(self, token_claims: PublicAttachmentTokenClaims) -> StreamingResponse:
@@ -26,7 +27,8 @@ class AttachmentsController:
             f"Streaming public attachment '{token_claims.attachment_id}' "
             f"for chat '{token_claims.chat_id}' issued by '{token_claims.issuer_user_id}'",
         )
-        attachment_stream = self.__di.chat_attachment_service.stream_attachment(token_claims.attachment_id)
+        attachment = self.__di.chat_attachment_service.get_public_attachment(token_claims)
+        attachment_stream = self.__di.chat_attachment_service.stream_attachment(attachment)
         return self.__to_response(attachment_stream)
 
     def __to_response(self, attachment_stream: ResolvedAttachmentStream) -> StreamingResponse:

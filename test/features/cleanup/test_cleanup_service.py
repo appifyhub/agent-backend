@@ -19,8 +19,10 @@ class CleanupServiceTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(self.di.user_repo.save(stubs.domain.user()))
-        self.di.inject_invoker_chat(self.di.chat_config_repo.save(stubs.domain.chat_config()))
+        self.di = self.di.with_context(
+            initiator = self.di.user_repo.save(stubs.domain.user()),
+            origin = self.di.chat_config_repo.save(stubs.domain.chat_config()),
+        )
         self.di.user_repo.save(stubs.domain.user(
             id = stubs.domain.sponsorship().receiver_id,
             telegram_user_id = None,
@@ -33,7 +35,7 @@ class CleanupServiceTest(TestCase):
         now = datetime.now()
         retention = timedelta(days = config.cleanup_message_retention_days + 1)
         old = now - retention
-        chats = [self.di.require_invoker_chat()] + [
+        chats = [self.di.context.origin] + [
             self.di.chat_config_repo.save(stubs.domain.chat_config(chat_id = uuid4(), external_id = f"chat-{index}"))
             for index in range(3)
         ]
@@ -94,7 +96,7 @@ class CleanupServiceTest(TestCase):
         })
         self.assertEqual(self.di.chat_message_repo.get_all(), [])
         self.assertEqual(self.di.tools_cache_repo.get_all(), [])
-        self.assertEqual(self.di.usage_record_repo.get_by_user(self.di.invoker.id), [])
+        self.assertEqual(self.di.usage_record_repo.get_by_user(self.di.context.initiator.id), [])
         self.assertEqual(self.di.price_alert_repo.get_all(), [])
         self.assertEqual(self.di.sponsorship_repo.get_all(), [])
 
@@ -124,13 +126,13 @@ class CleanupServiceTest(TestCase):
         self.assertEqual(self.di.chat_attachment_service.get(attachment.id), attachment)
         self.assertEqual(self.di.chat_attachment_service.get(orphan.id), orphan)
         self.assertEqual(self.di.tools_cache_repo.get(cache.key), cache)
-        self.assertEqual(self.di.usage_record_repo.get_by_user(self.di.invoker.id), [usage])
+        self.assertEqual(self.di.usage_record_repo.get_by_user(self.di.context.initiator.id), [usage])
         self.assertEqual(self.di.price_alert_repo.get(alert.chat_id, alert.asset_type, alert.asset_id, alert.currency), alert)
         self.assertEqual(self.di.sponsorship_repo.get(sponsorship.sponsor_id, sponsorship.receiver_id), sponsorship)
 
     def test_run_resets_stuck_bursts_older_than_five_minutes(self):
         message = self.di.chat_message_repo.save(stubs.domain.chat_message(
-            chat_id = self.di.require_invoker_chat().chat_id,
+            chat_id = self.di.context.origin.chat_id,
         ))
         scheduled = self.di.chat_message_burst_repo.record_message(message, is_addressed = True, quiet_period_s = 0)
         self.di.chat_message_burst_repo.claim(scheduled)

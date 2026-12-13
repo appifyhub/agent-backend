@@ -24,7 +24,7 @@ class InteractionClient(StrEnum):
     cli = "cli"
     telegram = "telegram"
     whatsapp = "whatsapp"
-    api_gumroad = "api_gumroad"
+    integration = "integration"
     internal = "internal"
 
 
@@ -34,10 +34,9 @@ class AuthType(StrEnum):
     cli_jwt = "cli_jwt"
     connect_key = "connect_key"
     public_attachment = "public_attachment"
-    internal_api_key = "internal_api_key"
+    static_api_key = "static_api_key"
     telegram_secret = "telegram_secret"
     whatsapp_signature = "whatsapp_signature"
-    gumroad_key = "gumroad_key"
 
 
 @dataclass(frozen = True)

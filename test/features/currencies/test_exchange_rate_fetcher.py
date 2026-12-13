@@ -23,8 +23,9 @@ class ExchangeRateFetcherTest(TestCase):
 
     def setUp(self):
         self.di = self.enterContext(di_for_tests())
-        self.di.inject_invoker(self.di.user_repo.save(stubs.domain.user()))
-        self.di.inject_invoker_chat(self.di.chat_config_repo.save(stubs.domain.chat_config()))
+        user = self.di.user_repo.save(stubs.domain.user())
+        chat = self.di.chat_config_repo.save(stubs.domain.chat_config())
+        self.di = self.di.with_context(initiator = user, origin = chat)
         self.http = cast(FakeHTTPClient, self.di.http_client())
         self.fetcher = self.di.exchange_rate_fetcher
         # skip only the system delay used to space live provider requests

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from socket import create_connection, socket
 from tempfile import TemporaryDirectory
@@ -25,8 +26,8 @@ from features.chat.attachment.storage.uploadcare_attachment_storage import Uploa
 from features.chat.telegram.telegram_domain_mapper import TelegramDomainMapper
 from features.web_browsing.web_fetcher import WebFetcher
 from util.config import config
-from util.error_codes import CHAT_NOT_FOUND, DI_DEPENDENCY_NOT_MET, USER_NOT_FOUND
-from util.errors import InternalError, NotFoundError
+from util.error_codes import CHAT_NOT_FOUND, DI_DEPENDENCY_NOT_MET, MALFORMED_CHAT_ID, MALFORMED_USER_ID, USER_NOT_FOUND
+from util.errors import InternalError, NotFoundError, ValidationError
 
 
 class FalseValuedStorage(RecordingAttachmentStorage):
@@ -38,9 +39,11 @@ class FalseValuedStorage(RecordingAttachmentStorage):
 class DITest(TestCase):
 
     root: Path
+    context: InteractionContext
 
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.context = InteractionContext(InteractionType.direct, InteractionClient.internal)
 
     def test_s3_client_uses_configured_credentials_and_path_style_endpoint(self):
         for name, value in {
@@ -52,7 +55,7 @@ class DITest(TestCase):
             self.addCleanup(setattr, config, name, getattr(config, name))
             setattr(config, name, value)
         self.enterContext(di_for_tests())
-        client = cast(BaseClient, DI(interceptor = lambda _: None).s3_client())
+        client = cast(BaseClient, DI(context = self.context, interceptor = lambda _: None).s3_client())
         self.addCleanup(client.close)
 
         self.assertEqual(client.meta.endpoint_url, "http://s3.invalid")
@@ -71,14 +74,14 @@ class DITest(TestCase):
             setattr(config, name, value)
         self.enterContext(di_for_tests())
 
-        client = DI(interceptor = lambda _: None).uploadcare_client()
+        client = DI(context = self.context, interceptor = lambda _: None).uploadcare_client()
 
         self.assertEqual(client.public_key, "public")
         self.assertEqual(client.secret_key, "private")
         self.assertEqual(client.cdn_base, "https://cdn-id.ucarecd.net/")
 
     def test_without_interceptor_constructs_and_caches_real_dependency(self):
-        di = DI()
+        di = DI(context = self.context)
 
         self.assertIsInstance(di.telegram_domain_mapper, TelegramDomainMapper)
         self.assertIs(di.telegram_domain_mapper, di.telegram_domain_mapper)
@@ -89,7 +92,7 @@ class DITest(TestCase):
         def unhandled(request: DependencyRequest) -> None:
             requests.append(request)
 
-        di = DI(interceptor = unhandled)
+        di = DI(context = self.context, interceptor = unhandled)
 
         self.assertIsInstance(di.telegram_domain_mapper, TelegramDomainMapper)
         self.assertIs(di.telegram_domain_mapper, di.telegram_domain_mapper)
@@ -167,7 +170,7 @@ class DITest(TestCase):
         interceptor = FakeInterceptor()
         interceptor.register(GoogleSDKClient, google)
         interceptor.register(XAISDKClient, x_ai)
-        di = DI(db = di.db, interceptor = interceptor)
+        di = DI(context = di.context, db = di.db, interceptor = interceptor)
 
         self.assertEqual(GoogleSDKClient.__name__, XAISDKClient.__name__)
         self.assertIs(di.base_google_ai_client("unused-google-key"), google)
@@ -178,7 +181,7 @@ class DITest(TestCase):
         interceptor = FakeInterceptor()
         interceptor.register(ReplicateSDKClient, replicate)
         self.enterContext(di_for_tests())
-        di = DI(interceptor = interceptor)
+        di = DI(context = self.context, interceptor = interceptor)
 
         google = di.base_google_ai_client("test-google-key")
         self.addCleanup(google.close)
@@ -190,49 +193,87 @@ class DITest(TestCase):
         def fail(_: DependencyRequest) -> None:
             raise InternalError("context was intercepted", DI_DEPENDENCY_NOT_MET)
 
-        di = DI(interceptor = fail)
+        di = DI(context = self.context, interceptor = fail)
         user = domain.user()
         chat = domain.chat_config()
 
-        self.assertIsNone(di.invoker_chat)
-        di.inject_invoker(user)
-        di.inject_invoker_chat(chat)
+        scoped = di.with_context(initiator = user).with_target(chat = chat)
 
-        self.assertIs(di.invoker, user)
-        self.assertIs(di.require_invoker_chat(), chat)
-        self.assertEqual(di.invoker_id, user.id.hex)
-        self.assertEqual(di.require_invoker_chat_type(), chat.chat_type)
+        self.assertIs(scoped.context.initiator, user)
+        self.assertIsNone(scoped.context.origin)
+        self.assertIs(scoped.target.chat, chat)
 
-    def test_clone_rebuilds_services_and_repositories_and_retains_shared_storage(self):
+    def test_with_session_rebuilds_services_and_repositories_and_retains_shared_storage(self):
         di = self.enterContext(di_for_tests())
         user = di.user_repo.save(domain.user())
         service = di.chat_attachment_service
         storage = di.attachment_storage
 
         with di.new_session() as session:
-            clone = di.clone(db = session, invoker_id = user.id.hex)
+            child = di.with_session(session)
 
-            self.assertIs(clone.db, session)
-            self.assertIsNot(clone.user_repo, di.user_repo)
-            self.assertIsNot(clone.chat_attachment_service, service)
-            self.assertEqual(clone.user_repo.get(user.id).id, user.id)
-            self.assertIs(clone.attachment_storage, storage)
+            self.assertIs(child.db, session)
+            self.assertIsNot(child.user_repo, di.user_repo)
+            self.assertIsNot(child.chat_attachment_service, service)
+            self.assertEqual(child.user_repo.get(user.id).id, user.id)
+            self.assertIs(child.attachment_storage, storage)
 
-    def test_session_injection_rejects_replacing_an_existing_session(self):
-        self.enterContext(di_for_tests())
-        di = DI()
+    def test_with_session_rejects_none_instead_of_detaching(self):
+        di = self.enterContext(di_for_tests())
+        with self.assertRaises(InternalError) as raised:
+            di.with_session(None)
+        self.assertEqual(raised.exception.error_code, DI_DEPENDENCY_NOT_MET)
 
-        with di.new_session() as db:
-            di.inject_db_session(db)
+    def test_session_handoff_preserves_membership_snapshot_until_refresh(self):
+        di = self.enterContext(di_for_tests())
+        user = di.user_repo.save(domain.user())
+        chat = di.chat_config_repo.save(domain.chat_config())
+        scoped = di.with_context(initiator = user, origin = chat).with_target(chat = chat)
+        detached = scoped.without_session()
+        membership = di.chat_membership_repo.save(domain.chat_membership(user_id = user.id, chat_id = chat.chat_id))
 
-            with di.new_session() as replacement:
-                with self.assertRaisesRegex(InternalError, "Database session already provided") as raised:
-                    di.inject_db_session(replacement)
+        with detached.new_session() as db:
+            worker = detached.with_session(db)
+            self.assertFalse(db.in_transaction())
+            self.assertIsNone(worker.context.membership)
+            self.assertEqual(worker.refreshed().context.membership, membership)
 
-            self.assertEqual(raised.exception.error_code, DI_DEPENDENCY_NOT_MET)
-            self.assertIs(di.db, db)
+        self.assertIs(scoped.db, di.db)
+        self.assertIsNone(scoped.context.membership)
 
-    def test_clone_uses_its_own_invoker_context(self):
+    def test_detached_worker_keeps_verified_identity_and_membership_until_explicit_refresh(self):
+        di = self.enterContext(di_for_tests())
+        user = di.user_repo.save(domain.user())
+        chat = di.chat_config_repo.save(domain.chat_config())
+        membership = di.chat_membership_repo.save(domain.chat_membership(is_admin = True))
+        auth = AuthContext(kind = AuthType.telegram_secret)
+        scope = DI(
+            context = InteractionContext(InteractionType.chat, InteractionClient.telegram, auth = auth),
+            db = di.db,
+            initiator_id = user.id,
+            origin_chat_id = chat.chat_id,
+            target = InteractionTarget(chat = chat),
+        )
+        detached = scope.without_session()
+        di.chat_membership_repo.delete(user.id, chat.chat_id)
+
+        with di_for_tests() as unrelated, detached.new_session() as db:
+            worker = detached.with_session(db)
+            self.assertFalse(db.in_transaction())
+            self.assertIs(worker.attachment_storage, di.attachment_storage)
+            self.assertIsNot(worker.attachment_storage, unrelated.attachment_storage)
+            self.assertEqual(worker.context.membership, membership)
+            self.assertIs(worker.target.chat, chat)
+            refreshed = worker.refreshed()
+            self.assertIsNone(refreshed.context.membership)
+            self.assertIs(refreshed.context.auth, auth)
+            self.assertEqual(refreshed.context.initiator.id, user.id)
+            self.assertIs(refreshed.context.origin, refreshed.target.chat)
+
+        self.assertEqual(scope.context.membership, membership)
+        self.assertEqual(detached.context.membership, membership)
+
+    def test_changing_initiator_preserves_parent_context(self):
         first = domain.user()
         second = domain.user(
             id = UUID("22222222-2222-4222-8222-a22222222222"),
@@ -240,15 +281,123 @@ class DITest(TestCase):
             whatsapp_user_id = "second-user",
             connect_key = "SECOND-USER",
         )
-        di = self.enterContext(di_for_tests(invoker_id = first.id.hex))
-        di.user_repo.save(first)
+        di = self.enterContext(di_for_tests())
+        first = di.user_repo.save(first)
         di.user_repo.save(second)
 
-        self.assertEqual(di.invoker.id, first.id)
-        clone = di.clone(invoker_id = second.id.hex)
+        parent = di.with_context(initiator = first)
+        child = parent.with_context(initiator = second.id)
 
-        self.assertEqual(clone.invoker.id, second.id)
-        self.assertEqual(di.invoker.id, first.id)
+        self.assertEqual(child.context.initiator.id, second.id)
+        self.assertIs(parent.context.initiator, first)
+
+    def test_constructor_prefers_context_objects_and_resolves_missing_bindings_from_ids(self):
+        di = self.enterContext(di_for_tests())
+        user = di.user_repo.save(domain.user())
+        chat = di.chat_config_repo.save(domain.chat_config())
+        unknown_id = UUID(int = 1).hex
+
+        with_user = DI(
+            db = di.db,
+            context = InteractionContext(InteractionType.chat, InteractionClient.telegram, initiator = user),
+            initiator_id = unknown_id, origin_chat_id = chat.chat_id.hex,
+        )
+        self.assertIs(with_user.context.initiator, user)
+        self.assertEqual(with_user.context.origin.chat_id, chat.chat_id)
+
+        with_chat = DI(
+            db = di.db,
+            context = InteractionContext(InteractionType.chat, InteractionClient.telegram, origin = chat),
+            initiator_id = user.id.hex, origin_chat_id = unknown_id,
+        )
+        self.assertIs(with_chat.context.origin, chat)
+        self.assertEqual(with_chat.context.initiator.id, user.id)
+
+    def test_constructor_resolves_four_distinct_bindings_and_uses_only_origin_membership(self):
+        di = self.enterContext(di_for_tests())
+        alice = di.user_repo.save(domain.user())
+        bob = di.user_repo.save(domain.user(
+            id = UUID("22222222-2222-4222-8222-a22222222222"), telegram_user_id = 2, telegram_chat_id = "2", telegram_username = "bob",  # ruff: ignore[line-too-long]
+            whatsapp_user_id = "bob", whatsapp_phone_number = None, connect_key = "SECOND-USER",
+        ))
+        origin = di.chat_config_repo.save(domain.chat_config())
+        destination = di.chat_config_repo.save(
+            domain.chat_config(chat_id = UUID("33333333-3333-4333-8333-b33333333333"), external_id = "destination"),
+        )
+        member = di.chat_membership_repo.save(domain.chat_membership())
+        admin = di.chat_membership_repo.save(domain.chat_membership(user_id = bob.id, chat_id = destination.chat_id, is_admin = True))  # ruff: ignore[line-too-long]
+        auth = AuthContext(kind = AuthType.web_jwt, user_id = alice.id)
+        context = InteractionContext(InteractionType.chat, InteractionClient.web, auth = auth, membership = admin)
+
+        scoped = DI(
+            context = context, db = di.db,
+            initiator_id = alice.id.hex, origin_chat_id = origin.chat_id,
+            target_user_id = bob.id, target_chat_id = destination.chat_id.hex,
+        )
+
+        self.assertEqual(scoped.context, replace(context, initiator = alice, origin = origin, membership = member))
+        self.assertEqual(scoped.target, InteractionTarget(user = bob, chat = destination))
+        self.assertIs(context.membership, admin)
+        self.assertIsNone(scoped.with_context(initiator = bob.id).context.membership)
+        self.assertEqual(scoped.with_context(initiator = bob.id, origin = destination.chat_id).context.membership, admin)
+        self.assertEqual(scoped.context.membership, member)
+
+    def test_constructor_does_not_complete_an_invocation_from_auth_or_target(self):
+        di = self.enterContext(di_for_tests())
+        user = di.user_repo.save(domain.user())
+        chat = di.chat_config_repo.save(domain.chat_config())
+        membership = di.chat_membership_repo.save(domain.chat_membership(is_admin = True))
+        auth = AuthContext(kind = AuthType.cli_jwt, user_id = user.id, cli_generation = 3, cli_hostname = "build")
+        context = InteractionContext(InteractionType.direct, InteractionClient.cli, membership = membership, auth = auth)
+
+        by_chat = DI(
+            context = context, db = di.db, initiator_id = user.id,
+            target = InteractionTarget(user = user), target_chat_id = chat.chat_id,
+        )
+        self.assertEqual(by_chat.context, replace(context, initiator = user, membership = None))
+        self.assertIs(by_chat.target.user, user)
+        self.assertEqual(by_chat.target.chat, chat)
+
+        by_user = DI(
+            context = context, db = di.db, origin_chat_id = chat.chat_id.hex,
+            target = InteractionTarget(chat = chat), target_user_id = user.id.hex,
+        )
+        self.assertEqual(by_user.context, replace(context, origin = chat, membership = None))
+        self.assertIs(by_user.target.chat, chat)
+        self.assertEqual(by_user.target.user, user)
+
+    def test_constructor_can_bind_supplied_snapshots_without_a_session_before_chat_is_saved(self):
+        user = domain.user()
+        origin = domain.chat_config(chat_id = None)
+        destination = domain.chat_config()
+        context = InteractionContext(InteractionType.chat, InteractionClient.telegram, initiator = user, origin = origin)
+
+        scoped = DI(
+            context = context, initiator_id = "ignored", origin_chat_id = "ignored",
+            target = InteractionTarget(user = user, chat = destination),
+        )
+
+        self.assertIs(scoped.context.initiator, user)
+        self.assertIs(scoped.context.origin, origin)
+        self.assertIsNone(scoped.context.membership)
+        self.assertIs(scoped.with_target(user = user.id, chat = destination.chat_id).target.chat, destination)
+        self.assertIs(scoped.without_context().with_context(initiator = user.id).context.initiator, user)
+        with self.assertRaises(InternalError) as raised:
+            scoped.refreshed()
+        self.assertEqual(raised.exception.error_code, DI_DEPENDENCY_NOT_MET)
+
+    def test_constructor_rejects_malformed_ids_in_each_role_before_use(self):
+        di = self.enterContext(di_for_tests())
+        for field, code in (
+            ("initiator_id", MALFORMED_USER_ID),
+            ("origin_chat_id", MALFORMED_CHAT_ID),
+            ("target_user_id", MALFORMED_USER_ID),
+            ("target_chat_id", MALFORMED_CHAT_ID),
+        ):
+            with self.subTest(field = field):
+                with self.assertRaises(ValidationError) as raised:
+                    DI(context = di.context, db = di.db, **{field: "bad-id"})
+                self.assertEqual(raised.exception.error_code, code)
 
     def test_scope_derivation_distinguishes_omission_from_clearing_and_isolates_siblings(self):
         test_di = self.enterContext(di_for_tests())
@@ -264,8 +413,8 @@ class DITest(TestCase):
 
         for_bob = parent.with_target(user = bob)
         without_chat = parent.with_target(chat = None)
-        cleared_context = for_bob.clear_context()
-        cleared_target = parent.clear_target()
+        cleared_context = for_bob.without_context()
+        cleared_target = parent.without_target()
 
         self.assertIs(for_bob.target.user, bob)
         self.assertIs(for_bob.target.chat, chat)
@@ -279,7 +428,7 @@ class DITest(TestCase):
         self.assertEqual(cleared_context.context.client, InteractionClient.cli)
         self.assertIs(cleared_context.context.auth, auth)
         self.assertIs(cleared_context.target, for_bob.target)
-        self.assertEqual(cleared_target.target, DI().target)
+        self.assertEqual(cleared_target.target, test_di.target)
         self.assertIsNone(cleared_target.target.user)
         self.assertIsNone(cleared_target.target.chat)
         self.assertIs(cleared_target.context, parent.context)
@@ -291,6 +440,10 @@ class DITest(TestCase):
         di = DI(context = InteractionContext(InteractionType.chat, InteractionClient.telegram))
 
         for bind in (
+            lambda: DI(context = di.context, initiator_id = user.id),
+            lambda: DI(context = di.context, origin_chat_id = chat.chat_id),
+            lambda: DI(context = di.context, target_user_id = user.id),
+            lambda: DI(context = di.context, target_chat_id = chat.chat_id),
             lambda: di.with_context(initiator = user.id),
             lambda: di.with_target(chat = chat.chat_id),
             lambda: di.with_context(initiator = user, origin = chat),
@@ -301,22 +454,34 @@ class DITest(TestCase):
             self.assertEqual(raised.exception.error_code, DI_DEPENDENCY_NOT_MET)
 
         with di.new_session() as db:
-            di.inject_db_session(db)
+            session_di = di.with_session(db)
             for bind, error in (
-                (lambda: di.with_context(initiator = user.id), USER_NOT_FOUND),
-                (lambda: di.with_target(chat = chat.chat_id), CHAT_NOT_FOUND),
+                (lambda: session_di.with_context(initiator = user.id), USER_NOT_FOUND),
+                (lambda: session_di.with_target(chat = chat.chat_id), CHAT_NOT_FOUND),
+                (lambda: DI(db = db, context = di.context, initiator_id = user.id.hex), USER_NOT_FOUND),
+                (lambda: DI(db = db, context = di.context, origin_chat_id = chat.chat_id.hex), CHAT_NOT_FOUND),
+                (lambda: DI(db = db, context = di.context, target_user_id = user.id), USER_NOT_FOUND),
+                (lambda: DI(db = db, context = di.context, target_chat_id = chat.chat_id), CHAT_NOT_FOUND),
             ):
                 with self.assertRaises(NotFoundError) as raised:
                     bind()
                 self.assertEqual(raised.exception.error_code, error)
 
-            di.user_repo.save(user)
-            di.chat_config_repo.save(chat)
-            resolved = di.with_context(initiator = user.id, origin = chat.chat_id)
+            session_di.user_repo.save(user)
+            session_di.chat_config_repo.save(chat)
+            resolved = session_di.with_context(initiator = user.id, origin = chat.chat_id).with_target(chat = chat.chat_id)
             self.assertEqual(resolved.context.initiator.id, user.id)
             self.assertEqual(resolved.context.origin.chat_id, chat.chat_id)
+            with di.new_session() as next_db:
+                rebound = resolved.with_session(next_db)
+                self.assertIs(rebound.db, next_db)
+                self.assertIs(rebound.context, resolved.context)
+                self.assertIs(rebound.target, resolved.target)
+            self.assertIs(resolved.db, db)
             self.assertIsNone(di.context.initiator)
             self.assertIsNone(di.context.origin)
+            with self.assertRaisesRegex(InternalError, "Database session not provided"):
+                _ = di.db
 
     def test_membership_is_bound_eagerly_and_reused_until_pair_changes_or_refreshes(self):
         di = self.enterContext(di_for_tests())
@@ -333,7 +498,7 @@ class DITest(TestCase):
         self.assertIsNone(scope.context.membership)
         self.assertIsNone(scope.with_target(chat = other_chat).context.membership)
 
-        refreshed = scope.refresh_context()
+        refreshed = scope.refreshed()
         self.assertEqual(refreshed.context.membership, membership)
         moved = refreshed.with_context(origin = other_chat)
         self.assertIsNone(moved.context.membership)
@@ -345,8 +510,9 @@ class DITest(TestCase):
         from_constructor = DI(db = di.db, context = scope.context)
         di.chat_membership_repo.delete(user.id, origin.chat_id)
         self.assertEqual(from_constructor.context.membership, membership)
-        self.assertIsNone(from_constructor.refresh_context().context.membership)
-        cleared = from_constructor.clear_context()
+        self.assertIsNone(from_constructor.refreshed().context.membership)
+        self.assertIsNone(DI(context = from_constructor.context, db = di.db).context.membership)
+        cleared = from_constructor.without_context()
         self.assertIsNone(cleared.context.origin)
         self.assertIsNone(cleared.context.membership)
 
@@ -361,10 +527,12 @@ class DITest(TestCase):
         di.user_repo.save(domain.user(id = user.id, full_name = "Saved update"))
         di.chat_config_repo.save(domain.chat_config(chat_id = chat.chat_id, title = "Saved title"))
         di.chat_membership_repo.save(domain.chat_membership(user_id = user.id, chat_id = chat.chat_id, is_admin = True))
-        refreshed = scope.refresh_context()
+        refreshed = scope.refreshed()
 
         self.assertIs(refreshed.context.initiator, refreshed.target.user)
         self.assertIs(refreshed.context.origin, refreshed.target.chat)
+        self.assertEqual(refreshed.context.initiator.id, user.id)
+        self.assertEqual(refreshed.context.origin.chat_id, chat.chat_id)
         self.assertEqual(refreshed.target.user.full_name, "Saved update")
         self.assertEqual(refreshed.target.chat.title, "Saved title")
         self.assertTrue(refreshed.context.membership.is_admin)
@@ -374,9 +542,28 @@ class DITest(TestCase):
 
         replaced = scope.with_target(user = domain.user(id = UUID(int = 2)))
         self.assertEqual(
-            replaced.with_target(user = user.id, refresh_context = True).target.user.full_name,
+            replaced.with_target(user = user.id).refreshed().target.user.full_name,
             "Saved update",
         )
+
+    def test_refresh_rejects_a_deleted_target_but_retargeting_does_not_reload_it(self):
+        di = self.enterContext(di_for_tests())
+        user = di.user_repo.save(domain.user())
+        chat = di.chat_config_repo.save(domain.chat_config())
+        scope = DI(context = di.context, db = di.db, initiator_id = user.id, target_chat_id = chat.chat_id)
+        di.chat_config_repo.delete(chat.chat_id)
+
+        with self.assertRaises(NotFoundError) as raised:
+            scope.refreshed()
+        self.assertEqual(raised.exception.error_code, CHAT_NOT_FOUND)
+
+        replacement = di.chat_config_repo.save(
+            domain.chat_config(chat_id = UUID("44444444-4444-4444-8444-b44444444444"), external_id = "new-chat"),
+        )
+        moved = scope.with_target(chat = replacement.chat_id).refreshed()
+        self.assertEqual(moved.target.chat, replacement)
+        self.assertEqual(moved.context.initiator, user)
+        self.assertEqual(scope.target.chat, chat)
 
     def test_derivation_preserves_uncommitted_writes_unless_release_is_requested(self):
         di = self.enterContext(di_for_tests())
@@ -386,11 +573,12 @@ class DITest(TestCase):
         derived.user_repo.save(updated)
 
         with di.new_session() as db:
-            self.assertEqual(di.clone(db = db).user_repo.get(user.id).full_name, updated.full_name)
+            self.assertEqual(di.with_session(db).user_repo.get(user.id).full_name, updated.full_name)
 
         pending = domain.user(id = user.id, full_name = "Uncommitted update")
         di.user_repo.save(pending, commit = False)
-        released = derived.with_target(user = user.id, refresh_context = True, release_context = True)
+        released = derived.with_target(user = user.id).refreshed()
+        released.release_context()
 
         self.assertEqual(released.target.user.full_name, pending.full_name)
         self.assertFalse(di.db.in_transaction())
@@ -400,7 +588,7 @@ class DITest(TestCase):
         released.release_context()
         self.assertEqual(released.user_repo.get(user.id).full_name, updated.full_name)
 
-    def test_clone_replacement_factory_receives_clone(self):
+    def test_replacement_factory_receives_derived_scope(self):
         requests: list[DependencyRequest] = []
 
         def create(request: DependencyRequest) -> TelegramDomainMapper:
@@ -411,13 +599,13 @@ class DITest(TestCase):
         interceptor.register_factory(TelegramDomainMapper, create)
         di = self.enterContext(di_for_tests(interceptor = interceptor))
         parent_mapper = di.telegram_domain_mapper
-        clone = di.clone()
+        child = di.without_session()
 
-        self.assertIsNot(clone.telegram_domain_mapper, parent_mapper)
-        self.assertEqual([request.di for request in requests], [di, clone])
+        self.assertIsNot(child.telegram_domain_mapper, parent_mapper)
+        self.assertEqual([request.di for request in requests], [di, child])
 
     def test_local_storage_factory_preserves_default_root(self):
-        storage = DI().local_attachment_storage()
+        storage = DI(context = self.context).local_attachment_storage()
 
         self.assertTrue(storage.owns_uri(f"file://{LOCAL_ATTACHMENT_STORAGE_ROOT}/attachment.txt"))
 
@@ -425,7 +613,7 @@ class DITest(TestCase):
         test_di = self.enterContext(di_for_tests())
         attachment = domain.chat_attachment()
 
-        for name, di in (("production", DI()), ("test", test_di)):
+        for name, di in (("production", DI(context = self.context)), ("test", test_di)):
             with self.subTest(di = name):
                 root = self.root / name
                 storage = di.local_attachment_storage(root = root)
@@ -443,9 +631,9 @@ class DITest(TestCase):
             with di_for_tests() as second:
                 self.assertIsNone(second.user_repo.get(user.id))
                 with self.assertRaises(FileNotFoundError):
-                    DI().attachment_storage.open(attachment)
+                    DI(context = self.context).attachment_storage.open(attachment)
 
-            with DI().attachment_storage.open(attachment) as stream:
+            with DI(context = self.context).attachment_storage.open(attachment) as stream:
                 self.assertEqual(stream.read(), b"first only")
 
         self.assertFalse(Path(locator.removeprefix("file://")).exists())

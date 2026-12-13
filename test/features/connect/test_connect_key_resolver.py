@@ -22,11 +22,11 @@ class ConnectKeyResolverTest(TestCase):
     def test_returns_the_owner_of_the_key_forgiving_its_formatting(self):
         for connect_key in ("RESOLVE-KEY-01", "resolve-key-01", "  resolve-key-01  "):
             with self.subTest(connect_key = connect_key):
-                self.assertEqual(require_user_by_connect_key(connect_key, self.di.db), self.user)
+                self.assertEqual(require_user_by_connect_key(connect_key, self.di), self.user)
 
     def test_unknown_key_is_rejected_without_echoing_it(self):
         with self.assertRaises(NotFoundError) as context:
-            require_user_by_connect_key("UNKNOWN-KEY-0001", self.di.db)
+            require_user_by_connect_key("UNKNOWN-KEY-0001", self.di)
 
         self.assertEqual(context.exception.error_code, CONNECT_KEY_NOT_FOUND)
         self.assertNotIn("UNKNOWN-KEY-0001", str(context.exception))
