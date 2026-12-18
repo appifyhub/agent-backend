@@ -9,7 +9,6 @@ from api.auth import create_cli_jwt_token
 from di.di import DI
 from features.announcements.sys_announcements_service import SysAnnouncementsService
 from features.external_tools.intelligence_presets import default_tool_for
-from features.integrations.integrations import resolve_best_notification_chat
 from features.users.user import User, generate_connect_key
 from util import log
 from util.error_codes import (
@@ -140,7 +139,7 @@ class CliAccessService:
     def __send_new_device_alert(self, hostname: str, os: str, expires_at: datetime) -> None:
         try:
             # validate announcement destination
-            chat = resolve_best_notification_chat(self.__di.context.initiator, self.__di)
+            chat = self.__di.chat_config_service.resolve_best_notification_chat(self.__di.context.initiator)
             if chat is None:
                 log.i(f"No chat can receive the new CLI alert for user '{self.__di.context.initiator.id.hex}'")
                 return

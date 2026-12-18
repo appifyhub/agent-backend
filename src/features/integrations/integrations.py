@@ -1,10 +1,7 @@
-from datetime import datetime, timedelta
-
 from pydantic import SecretStr
 
 from db.model.chat_config import ChatConfigDB
 from db.model.user import UserDB
-from di.di import DI
 from features.accounting.usage.participant_details import ParticipantInfo
 from features.chat.config.chat_config import ChatConfig
 from features.chat.telegram.telegram_markdown_utils import calculate_rendered_length
@@ -24,11 +21,8 @@ from features.integrations.integration_config import (
 )
 from features.users.user import User
 from features.users.user_repo import UserRepository
-from util.error_codes import CHAT_CONFIG_NOT_FOUND
-from util.errors import NotFoundError
 from util.functions import normalize_phone_number, normalize_username
 
-WHATSAPP_MESSAGING_WINDOW_HOURS = 24
 REACTION_RESPONSE_TEMPLATE = "<reaction>{reaction}</reaction>"
 
 
@@ -254,50 +248,3 @@ def resolve_reaction_timing(chat_type: ChatConfigDB.ChatType) -> tuple[int, int]
             return WHATSAPP_REACTION_INITIAL_DELAY_S, WHATSAPP_REACTION_INTERVAL_S
         case _:
             return None
-
-
-def resolve_best_notification_chat(user: User, di: DI) -> ChatConfig | None:
-    telegram_chat = find_private_chat(user, ChatConfigDB.ChatType.telegram, di)
-    whatsapp_chat = find_private_chat(user, ChatConfigDB.ChatType.whatsapp, di)
-
-    telegram_time = _get_last_user_message_time(telegram_chat, user, di) if telegram_chat else None
-    whatsapp_time = _get_last_user_message_time(whatsapp_chat, user, di) if whatsapp_chat else None
-
-    is_whatsapp_eligible = (
-        whatsapp_chat is not None
-        and whatsapp_time is not None
-        and (datetime.now() - whatsapp_time) < timedelta(hours = WHATSAPP_MESSAGING_WINDOW_HOURS)
-    )
-
-    if is_whatsapp_eligible and telegram_chat is not None and telegram_time is not None:
-        return whatsapp_chat if whatsapp_time > telegram_time else telegram_chat
-    if is_whatsapp_eligible:
-        return whatsapp_chat
-    if telegram_chat is not None:
-        return telegram_chat
-    return None
-
-
-def find_private_chat(user: User, chat_type: ChatConfigDB.ChatType, di: DI) -> ChatConfig | None:
-    external_id = resolve_external_id(user, chat_type)
-    if not external_id:
-        return None
-    chat = di.chat_config_repo.get_by_external_identifiers(external_id, chat_type)
-    if not chat:
-        return None
-    return chat if chat.is_private else None
-
-
-def require_platform_chat(platform_chat_id: str, chat_type: ChatConfigDB.ChatType, di: DI) -> ChatConfig:
-    chat = di.chat_config_repo.get_by_external_identifiers(platform_chat_id, chat_type)
-    if chat is None:
-        raise NotFoundError(f"Chat config not found for chat: {platform_chat_id}", CHAT_CONFIG_NOT_FOUND)
-    return chat
-
-
-def _get_last_user_message_time(chat: ChatConfig, user: User, di: DI) -> datetime | None:
-    messages = di.chat_message_repo.get_latest_by_chat(chat.chat_id, limit = 30)
-    for message in messages:
-        if message.author_id == user.id:
-            return message.sent_at
-    return None
