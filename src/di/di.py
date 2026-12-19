@@ -1490,9 +1490,10 @@ class DI:
         raw_notes: str,
         target_chat: ChatConfig | None,
         configured_tool: ConfiguredTool,
+        existing_pr_body: str | None = None,
     ) -> "ReleaseSummaryService":
         from features.announcements.release_summary_service import ReleaseSummaryService
-        return ReleaseSummaryService(raw_notes, target_chat, configured_tool, self)
+        return ReleaseSummaryService(raw_notes, target_chat, configured_tool, self, existing_pr_body)
 
     @dependency()
     def user_support_service(

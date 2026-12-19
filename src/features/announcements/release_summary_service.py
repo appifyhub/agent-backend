@@ -11,7 +11,6 @@ from util import log
 from util.functions import parse_ai_message_content
 
 
-# Not tested as it's just a proxy
 class ReleaseSummaryService:
 
     TOOL_TYPE: ToolType = ToolType.copywriting
@@ -25,12 +24,19 @@ class ReleaseSummaryService:
         target_chat: ChatConfig | None,
         configured_tool: ConfiguredTool,
         di: DI,
+        existing_pr_body: str | None = None,
     ):
         chat_type = target_chat.chat_type if target_chat else ChatConfigDB.ChatType.github
-        system_prompt = prompt_resolvers.copywriting_new_release_version(chat_type, target_chat)
+        normalized_pr_body = existing_pr_body.strip() if existing_pr_body else ""
+        include_existing_pr_body = bool(normalized_pr_body and target_chat is None)
+        system_prompt = prompt_resolvers.copywriting_new_release_version(chat_type, target_chat, include_existing_pr_body)
+        human_input = (
+            f"# New release changes\n\n{raw_notes}\n\n# Existing PR description\n\n{normalized_pr_body}"
+            if include_existing_pr_body else raw_notes
+        )
         self.__llm_input = []
         self.__llm_input.append(SystemMessage(system_prompt))
-        self.__llm_input.append(HumanMessage(raw_notes))
+        self.__llm_input.append(HumanMessage(human_input))
         self.__copywriter = di.chat_langchain_model(configured_tool)
 
     def execute(self) -> AIMessage:
