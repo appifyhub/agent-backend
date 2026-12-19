@@ -1,6 +1,7 @@
 import base64
 import json
 import re
+from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Any
 
@@ -16,44 +17,16 @@ from util.error_codes import ANNOUNCEMENT_NOT_RECEIVED, INSUFFICIENT_CREDITS
 from util.errors import ExternalServiceError, ValidationError
 
 
+@dataclass
 class SummaryResult:
-
-    summary: str
-    chats_eligible: int
-    chats_subscribed: int
-    chats_unsubscribed: int
-    chats_notified: int
-    summaries_created: int
-    should_retry: bool
-
-    def __init__(
-        self,
-        summary: str = "",
-        chats_eligible: int = 0,
-        chats_subscribed: int = 0,
-        chats_unsubscribed: int = 0,
-        chats_notified: int = 0,
-        summaries_created: int = 0,
-        should_retry: bool = False,
-    ):
-        self.summary = summary
-        self.chats_eligible = chats_eligible
-        self.chats_subscribed = chats_subscribed
-        self.chats_unsubscribed = chats_unsubscribed
-        self.chats_notified = chats_notified
-        self.summaries_created = summaries_created
-        self.should_retry = should_retry
-
-    def to_dict(self):
-        return {
-            "summary": self.summary,
-            "chats_eligible": self.chats_eligible,
-            "chats_subscribed": self.chats_subscribed,
-            "chats_unsubscribed": self.chats_unsubscribed,
-            "chats_notified": self.chats_notified,
-            "summaries_created": self.summaries_created,
-            "should_retry": self.should_retry,
-        }
+    summary: str = ""
+    pr_summary: str = ""
+    chats_eligible: int = 0
+    chats_subscribed: int = 0
+    chats_unsubscribed: int = 0
+    chats_notified: int = 0
+    summaries_created: int = 0
+    should_retry: bool = False
 
 
 def respond_with_summary(payload: ReleaseOutputPayload, di: DI) -> dict:
@@ -75,7 +48,7 @@ def respond_with_summary(payload: ReleaseOutputPayload, di: DI) -> dict:
     except Exception as e:
         result.summary = f"Failed to decode release notes: {e}"
         log.e("Failed to decode release notes", e)
-        return result.to_dict()
+        return asdict(result)
 
     # check if this instance should process the release
     if config.version != new_target_version:
@@ -85,7 +58,7 @@ def respond_with_summary(payload: ReleaseOutputPayload, di: DI) -> dict:
         )
         result.should_retry = True
         log.w(result.summary)
-        return result.to_dict()
+        return asdict(result)
 
     # summarize for the default language first
     translations = di.translations_cache
@@ -104,7 +77,20 @@ def respond_with_summary(payload: ReleaseOutputPayload, di: DI) -> dict:
     except Exception as e:
         result.summary = f"Release summary failed for default language: {e}"
         log.e("Release summary failed for default language", e)
-        return result.to_dict()
+        return asdict(result)
+
+    # generate a dedicated PR description when existing PR context is provided
+    if payload.existing_pr_body_b64:
+        try:
+            existing_pr_body: str = base64.b64decode(payload.existing_pr_body_b64).decode("utf-8").strip()
+            if existing_pr_body:
+                pr_answer = di.release_summary_service(release_notes, None, tool, existing_pr_body).execute()
+                if not pr_answer.content:
+                    raise ExternalServiceError("LLM Answer not received", ANNOUNCEMENT_NOT_RECEIVED)
+                result.pr_summary = _strip_title_formatting(str(pr_answer.content))
+                result.summaries_created += 1
+        except Exception as e:
+            log.w("Release PR summary failed; falling back to release summary", e)
 
     # prepare and filter the eligible chats
     change_type = get_version_change_type(latest_version, new_target_version)
@@ -148,8 +134,9 @@ def respond_with_summary(payload: ReleaseOutputPayload, di: DI) -> dict:
 
     # and we're done, let's report back
     log.i("Summary execution completed:")
-    log.t(json.dumps(result.to_dict(), indent = 2))
-    return result.to_dict()
+    result_dict = asdict(result)
+    log.t(json.dumps(result_dict, indent = 2))
+    return result_dict
 
 
 class VersionChangeType(Enum):

@@ -1,7 +1,4 @@
-from dataclasses import replace
-from datetime import datetime, timedelta
 from unittest import TestCase
-from uuid import UUID
 
 import stubs
 from pydantic import SecretStr
@@ -10,10 +7,7 @@ from util.di_utils import di_for_tests
 from db.model.chat_config import ChatConfigDB
 from db.model.user import UserDB
 from di.di import DI
-from features.chat.config.chat_config import ChatConfig
 from features.integrations.integrations import (
-    WHATSAPP_MESSAGING_WINDOW_HOURS,
-    find_private_chat,
     format_handle,
     is_own_chat,
     is_reaction_response,
@@ -22,7 +16,6 @@ from features.integrations.integrations import (
     resolve_agent_user,
     resolve_allowed_reactions,
     resolve_any_external_handle,
-    resolve_best_notification_chat,
     resolve_default_split_messages,
     resolve_external_handle,
     resolve_external_id,
@@ -541,152 +534,5 @@ class LookupUserByHandleTest(TestCase):
 
     def test_lookup_user_by_handle_whatsapp_not_found(self):
         result = lookup_user_by_handle("+1 (555) 999-9999", ChatConfigDB.ChatType.whatsapp, self.repo)
-
-        self.assertIsNone(result)
-
-
-class NotificationChatResolutionTest(TestCase):
-
-    di: DI
-    user: User
-    telegram_chat: ChatConfig
-    whatsapp_chat: ChatConfig
-
-    def setUp(self):
-        self.di = self.enterContext(di_for_tests())
-        self.user = self.di.user_repo.save(stubs.domain.user())
-        self.telegram_chat = stubs.domain.chat_config(external_id = str(self.user.telegram_user_id))
-        self.whatsapp_chat = stubs.domain.chat_config(
-            chat_id = UUID("33333333-3333-4333-8333-c33333333333"),
-            chat_type = ChatConfigDB.ChatType.whatsapp,
-            external_id = self.user.whatsapp_user_id,
-        )
-
-    def test_no_platforms_available(self):
-        result = resolve_best_notification_chat(self.user, self.di)
-
-        self.assertIsNone(result)
-
-    def test_find_private_chat_returns_private_chat(self):
-        chat = self.di.chat_config_repo.save(self.telegram_chat)
-
-        result = find_private_chat(self.user, ChatConfigDB.ChatType.telegram, self.di)
-
-        self.assertEqual(result, chat)
-
-    def test_find_private_chat_ignores_group_with_matching_external_id(self):
-        self.di.chat_config_repo.save(replace(self.telegram_chat, is_private = False))
-
-        result = find_private_chat(self.user, ChatConfigDB.ChatType.telegram, self.di)
-
-        self.assertIsNone(result)
-
-    def test_find_private_chat_without_platform_identity(self):
-        user = replace(self.user, telegram_user_id = None)
-
-        result = find_private_chat(user, ChatConfigDB.ChatType.telegram, self.di)
-
-        self.assertIsNone(result)
-
-    def test_telegram_no_messages_still_selected(self):
-        chat = self.di.chat_config_repo.save(self.telegram_chat)
-
-        result = resolve_best_notification_chat(self.user, self.di)
-
-        self.assertEqual(result, chat)
-
-    def test_whatsapp_within_window(self):
-        chat = self.di.chat_config_repo.save(self.whatsapp_chat)
-        self.di.chat_message_repo.save(stubs.domain.chat_message(
-            chat_id = chat.chat_id,
-            author_id = self.user.id,
-            sent_at = datetime.now() - timedelta(hours = 12),
-            ingestion_order = None,
-        ))
-
-        result = resolve_best_notification_chat(self.user, self.di)
-
-        self.assertEqual(result, chat)
-
-    def test_whatsapp_outside_window(self):
-        chat = self.di.chat_config_repo.save(self.whatsapp_chat)
-        self.di.chat_message_repo.save(stubs.domain.chat_message(
-            chat_id = chat.chat_id,
-            author_id = self.user.id,
-            sent_at = datetime.now() - timedelta(hours = WHATSAPP_MESSAGING_WINDOW_HOURS + 1),
-            ingestion_order = None,
-        ))
-
-        result = resolve_best_notification_chat(self.user, self.di)
-
-        self.assertIsNone(result)
-
-    def test_both_eligible_whatsapp_more_recent(self):
-        telegram_chat = self.di.chat_config_repo.save(self.telegram_chat)
-        whatsapp_chat = self.di.chat_config_repo.save(self.whatsapp_chat)
-        self.di.chat_message_repo.save(stubs.domain.chat_message(
-            chat_id = telegram_chat.chat_id,
-            author_id = self.user.id,
-            sent_at = datetime.now() - timedelta(hours = 10),
-            ingestion_order = None,
-        ))
-        self.di.chat_message_repo.save(stubs.domain.chat_message(
-            chat_id = whatsapp_chat.chat_id,
-            author_id = self.user.id,
-            sent_at = datetime.now() - timedelta(hours = 2),
-            ingestion_order = None,
-        ))
-
-        result = resolve_best_notification_chat(self.user, self.di)
-
-        self.assertEqual(result, whatsapp_chat)
-
-    def test_both_eligible_telegram_more_recent(self):
-        telegram_chat = self.di.chat_config_repo.save(self.telegram_chat)
-        whatsapp_chat = self.di.chat_config_repo.save(self.whatsapp_chat)
-        self.di.chat_message_repo.save(stubs.domain.chat_message(
-            chat_id = telegram_chat.chat_id,
-            author_id = self.user.id,
-            sent_at = datetime.now() - timedelta(hours = 2),
-            ingestion_order = None,
-        ))
-        self.di.chat_message_repo.save(stubs.domain.chat_message(
-            chat_id = whatsapp_chat.chat_id,
-            author_id = self.user.id,
-            sent_at = datetime.now() - timedelta(hours = 10),
-            ingestion_order = None,
-        ))
-
-        result = resolve_best_notification_chat(self.user, self.di)
-
-        self.assertEqual(result, telegram_chat)
-
-    def test_whatsapp_outside_window_telegram_available(self):
-        telegram_chat = self.di.chat_config_repo.save(self.telegram_chat)
-        whatsapp_chat = self.di.chat_config_repo.save(self.whatsapp_chat)
-        self.di.chat_message_repo.save(stubs.domain.chat_message(
-            chat_id = telegram_chat.chat_id,
-            author_id = self.user.id,
-            sent_at = datetime.now() - timedelta(hours = 48),
-            ingestion_order = None,
-        ))
-        self.di.chat_message_repo.save(stubs.domain.chat_message(
-            chat_id = whatsapp_chat.chat_id,
-            author_id = self.user.id,
-            sent_at = datetime.now() - timedelta(hours = WHATSAPP_MESSAGING_WINDOW_HOURS + 2),
-            ingestion_order = None,
-        ))
-
-        result = resolve_best_notification_chat(self.user, self.di)
-
-        self.assertEqual(result, telegram_chat)
-
-    def test_non_private_chat_excluded(self):
-        self.di.chat_config_repo.save(stubs.domain.chat_config(
-            external_id = self.telegram_chat.external_id,
-            is_private = False,
-        ))
-
-        result = resolve_best_notification_chat(self.user, self.di)
 
         self.assertIsNone(result)

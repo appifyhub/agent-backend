@@ -166,21 +166,34 @@ jobs:
       - name: Notify of release
         id: notify_release
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.number }}
           NOTIFICATION_AUTH_KEY: ${{ secrets.NOTIFICATION_AUTH_KEY_STAGING }}
           NOTIFICATION_ENDPOINT: ${{ secrets.NOTIFICATION_URL_STAGING }}
           RELEASE_OUTPUT_B64: ${{ steps.publish_github_release.outputs.release_output_b64 }} # stored in Python
         run: |
           INTERVAL=15
           MAX_ATTEMPTS=20
+          EXISTING_PR_BODY=""
+          if [ -n "$PR_NUMBER" ]; then
+            EXISTING_PR_BODY=$(gh pr view "$PR_NUMBER" --json body --jq '.body // ""' 2>/dev/null || true)
+          fi
+          EXISTING_PR_BODY_B64=$(printf "%s" "$EXISTING_PR_BODY" | base64 -w 0)
+          if [ -n "$EXISTING_PR_BODY_B64" ]; then
+            PAYLOAD_JSON=$(jq -n --arg ro "$RELEASE_OUTPUT_B64" --arg pr "$EXISTING_PR_BODY_B64" \
+              '{release_output_b64: $ro, existing_pr_body_b64: $pr}')
+          else
+            PAYLOAD_JSON=$(jq -n --arg ro "$RELEASE_OUTPUT_B64" '{release_output_b64: $ro}')
+          fi
           echo "Notifying release endpoint with retry support"
           echo "Will retry every $INTERVAL seconds for up to $MAX_ATTEMPTS attempts if needed"
           for ((i=1;i<=MAX_ATTEMPTS;i++)); do
             echo "Attempt $i/$MAX_ATTEMPTS: sending notification..."
-            SUMMARY_RESPONSE=$(curl -X POST \
+            SUMMARY_RESPONSE=$(printf "%s" "$PAYLOAD_JSON" | curl -X POST \
               -L "$NOTIFICATION_ENDPOINT" \
               -H "X-API-Key: $NOTIFICATION_AUTH_KEY" \
               -H "Content-Type: application/json" \
-              -d "{\"release_output_b64\": \"$RELEASE_OUTPUT_B64\"}" \
+              --data-binary @- \
               -s || true)
             if ! echo "$SUMMARY_RESPONSE" | jq empty 2>/dev/null; then
               echo "Warning: non-JSON response on attempt $i/$MAX_ATTEMPTS (raw): $SUMMARY_RESPONSE"
@@ -191,8 +204,11 @@ jobs:
             if [[ "$SHOULD_RETRY" != "true" ]]; then
               echo "Notification successful (should_retry = $SHOULD_RETRY)"
               SUMMARY=$(echo "$SUMMARY_RESPONSE" | jq -r '.summary // ""')
+              PR_SUMMARY=$(echo "$SUMMARY_RESPONSE" | jq -r 'if (.pr_summary // "") != "" then .pr_summary else (.summary // "") end')
               SUMMARY_B64=$(printf "%s" "$SUMMARY" | base64 -w 0)
+              PR_SUMMARY_B64=$(printf "%s" "$PR_SUMMARY" | base64 -w 0)
               echo "summary_b64=$SUMMARY_B64" >> $GITHUB_OUTPUT
+              echo "pr_summary_b64=$PR_SUMMARY_B64" >> $GITHUB_OUTPUT
               exit 0
             fi
             echo "Instance not ready yet (should_retry = true), waiting $INTERVAL seconds..."
@@ -216,12 +232,12 @@ jobs:
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file summary.txt
 
       - name: Update PR with summary
-        if: steps.notify_release.outputs.summary_b64 != '' && github.event.number
+        if: steps.notify_release.outputs.pr_summary_b64 != '' && github.event.number
         env:
           PR_NUMBER: ${{ github.event.number }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SUMMARY_B64: ${{ steps.notify_release.outputs.summary_b64 }} # stored in the task above
+          PR_SUMMARY_B64: ${{ steps.notify_release.outputs.pr_summary_b64 }} # stored in the task above
         run: |
-          SUMMARY=$(echo "$SUMMARY_B64" | base64 --decode)
-          echo "$SUMMARY" > summary.txt
-          gh pr edit "$PR_NUMBER" --body-file summary.txt
+          PR_SUMMARY=$(echo "$PR_SUMMARY_B64" | base64 --decode)
+          echo "$PR_SUMMARY" > pr_summary.txt
+          gh pr edit "$PR_NUMBER" --body-file pr_summary.txt

@@ -28,7 +28,7 @@ EMBED_CORNER_RADIUS = 28
 EMBED_SECTION_GAP = 10
 EMBED_OVERLAY_OPACITY = 0.15
 
-_URL_RE = re.compile(r"https?://\S+")
+_URL_SCHEME_RE = re.compile(r"https?://")
 
 
 def render_embedded_post(
@@ -46,7 +46,7 @@ def render_embedded_post(
     pad = EMBED_PAD
     inner_w = width - 2 * pad
 
-    clean_text = _URL_RE.sub("", post.text).strip()
+    clean_text = _URL_SCHEME_RE.sub("", post.text).strip()
     clean_text = re.sub(r" +", " ", clean_text)
 
     body_lines = word_wrap_truncate(clean_text, inner_w, EMBED_BODY_FONT_SIZE, EMBED_BODY_MAX_LINES)

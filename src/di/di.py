@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     from features.chat.chat_progress_notifier import ChatProgressNotifier
     from features.chat.command_processor import CommandProcessor
     from features.chat.config.chat_config_repo import ChatConfigRepository
+    from features.chat.config.chat_config_service import ChatConfigService
     from features.chat.dev_announcements_service import DevAnnouncementsService
     from features.chat.domain_langchain_mapper import DomainLangchainMapper
     from features.chat.llm_tools.llm_tool_library import LLMToolLibrary
@@ -164,6 +165,7 @@ class DI:
     # Services
     _cleanup_service: "CleanupService | None"
     _message_burst_service: "MessageBurstService | None"
+    _chat_config_service: "ChatConfigService | None"
     _chat_attachment_service: "ChatAttachmentService | None"
     _attachment_storage: "AttachmentStorage | None"
     _sponsorship_service: "SponsorshipService | None"
@@ -266,6 +268,7 @@ class DI:
         # Services
         self._cleanup_service = None
         self._message_burst_service = None
+        self._chat_config_service = None
         self._chat_attachment_service = None
         self._attachment_storage = None
         self._sponsorship_service = None
@@ -612,6 +615,14 @@ class DI:
             from features.chat.message_burst_service import MessageBurstService
             self._message_burst_service = MessageBurstService(self)
         return self._message_burst_service
+
+    @property
+    @dependency(cache = "_chat_config_service")
+    def chat_config_service(self) -> "ChatConfigService":
+        if self._chat_config_service is None:
+            from features.chat.config.chat_config_service import ChatConfigService
+            self._chat_config_service = ChatConfigService(self)
+        return self._chat_config_service
 
     @property
     @dependency(cache = "_chat_attachment_service")
@@ -1479,9 +1490,10 @@ class DI:
         raw_notes: str,
         target_chat: ChatConfig | None,
         configured_tool: ConfiguredTool,
+        existing_pr_body: str | None = None,
     ) -> "ReleaseSummaryService":
         from features.announcements.release_summary_service import ReleaseSummaryService
-        return ReleaseSummaryService(raw_notes, target_chat, configured_tool, self)
+        return ReleaseSummaryService(raw_notes, target_chat, configured_tool, self, existing_pr_body)
 
     @dependency()
     def user_support_service(

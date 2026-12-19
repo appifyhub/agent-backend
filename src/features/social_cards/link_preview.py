@@ -167,20 +167,24 @@ def render_link_previews(
         preview = preview_asset.link_preview
         title = preview.title or ""
         description = preview.description or ""
-        domain = preview.domain
+        short_display = (
+            preview_asset.short_url.removeprefix("https://").removeprefix("http://")
+            if preview_asset.short_url and preview_asset.short_url != preview.expanded_url
+            else None
+        )
+        domain_label = f"{preview.domain} · {short_display}" if short_display else preview.domain
         uid = f"lp-{i}"
 
         if preview_asset.og_image_path:
             d, c, h = _render_with_image(
-                uid, x, cur_y, width, title, description, domain,
+                uid, x, cur_y, width, title, description, domain_label,
                 preview_asset.og_image_path, preview_asset.favicon_path,
             )
         else:
             d, c, h = _render_without_image(
-                x, cur_y, width, title, description, domain,
+                x, cur_y, width, title, description, domain_label,
                 preview_asset.favicon_path, theme,
             )
-
         defs.extend(d)
         content.extend(c)
         cur_y += h + PHOTO_GAP
@@ -275,9 +279,10 @@ def _render_with_image(
 
     # Domain next to favicon
     cur_y += DOMAIN_FONT_SIZE
+    domain_line = word_wrap_truncate(domain, header_text_w, DOMAIN_FONT_SIZE, 1)[0] if domain else ""
     content.append(
         f'<text x="{text_x}" y="{cur_y}" font-family="{FONT_NAME}" font-size="{DOMAIN_FONT_SIZE}" '
-        f'fill="{text_color}" fill-opacity="0.6" xml:space="preserve">{escape_xml(domain)}</text>',
+        f'fill="{text_color}" fill-opacity="0.6" xml:space="preserve">{escape_xml(domain_line)}</text>',
     )
     cur_y += TEXT_LINE_HEIGHT_DOMAIN - DOMAIN_FONT_SIZE
 
@@ -355,9 +360,10 @@ def _render_without_image(
 
     # Domain/URL next to favicon
     cur_y += DOMAIN_FONT_SIZE
+    domain_line = word_wrap_truncate(domain, header_text_w, DOMAIN_FONT_SIZE, 1)[0] if domain else ""
     content.append(
         f'<text x="{text_x}" y="{cur_y}" font-family="{FONT_NAME}" font-size="{DOMAIN_FONT_SIZE}" '
-        f'fill="{text_color}" fill-opacity="0.6" xml:space="preserve">{escape_xml(domain)}</text>',
+        f'fill="{text_color}" fill-opacity="0.6" xml:space="preserve">{escape_xml(domain_line)}</text>',
     )
     cur_y += TEXT_LINE_HEIGHT_DOMAIN - DOMAIN_FONT_SIZE
 

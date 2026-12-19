@@ -12,9 +12,7 @@ from features.chat.config.chat_config import ChatConfig
 from features.chat.supported_files import KNOWN_IMAGE_FORMATS, resolve_file_type
 from features.integrations.integration_config import CLI_NOTIFICATION_PLATFORMS, TEXT_MESSAGE_LIMITS
 from features.integrations.integrations import (
-    find_private_chat,
     measure_text_message_length,
-    resolve_best_notification_chat,
     resolve_external_handle,
     resolve_external_id,
     resolve_text_message_limit,
@@ -86,13 +84,13 @@ class CliNotifyService:
             chat_type = ChatConfigDB.ChatType.lookup(platform)
             if chat_type not in CLI_NOTIFICATION_PLATFORMS:
                 raise ValidationError(f"Unsupported platform: {platform}", INVALID_PLATFORM)
-            platform_chat = find_private_chat(self.__di.context.initiator, chat_type, self.__di)
+            platform_chat = self.__di.chat_config_service.find_private_chat(self.__di.context.initiator, chat_type)
             if platform_chat is None:
                 raise AuthorizationError(f"No private {platform} chat is available", NO_PRIVATE_CHAT)
             return platform_chat
 
         # platform is not specified, let's do the best effort
-        best_chat = resolve_best_notification_chat(self.__di.context.initiator, self.__di)
+        best_chat = self.__di.chat_config_service.resolve_best_notification_chat(self.__di.context.initiator)
         if best_chat is not None:
             return best_chat
         raise AuthorizationError("No private chat is available", NO_PRIVATE_CHAT)

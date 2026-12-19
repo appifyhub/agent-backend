@@ -20,7 +20,7 @@ from features.chat.dev_announcements_service import DevAnnouncementsService
 from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.intelligence_presets import default_tool_for
 from features.images.smart_image_generator import SmartImageGenerator
-from features.integrations.integrations import add_messaging_frequency_warning, require_platform_chat, resolve_private_chat_id
+from features.integrations.integrations import add_messaging_frequency_warning, resolve_private_chat_id
 from features.social_cards.social_card_models import SocialCardMode
 from features.social_cards.social_card_orchestrator import SocialCardOrchestrator
 from features.support.user_support_service import UserSupportService
@@ -405,7 +405,7 @@ def configure_settings(
         platform_private_chat_id = resolve_private_chat_id(di.context.initiator, di.context.origin.chat_type)
         if not platform_private_chat_id:
             return __error("Author has no private chat with the agent; cannot send settings link")
-        target_chat = require_platform_chat(platform_private_chat_id, di.context.origin.chat_type, di)
+        target_chat = di.chat_config_service.require_platform_chat(platform_private_chat_id, di.context.origin.chat_type)
         delivery_di = di.with_target(chat = target_chat)
         delivery_di.platform_bot_sdk().send_button_link(delivery_di.target.chat, settings_link)
         if di.context.origin.is_private:
@@ -432,7 +432,7 @@ def read_help_and_features(
         platform_private_chat_id = resolve_private_chat_id(di.context.initiator, di.context.origin.chat_type)
         if not platform_private_chat_id:
             return __error("Author has no private chat with the agent; cannot send settings link")
-        target_chat = require_platform_chat(platform_private_chat_id, di.context.origin.chat_type, di)
+        target_chat = di.chat_config_service.require_platform_chat(platform_private_chat_id, di.context.origin.chat_type)
         delivery_di = di.with_target(chat = target_chat)
         delivery_di.platform_bot_sdk().send_button_link(delivery_di.target.chat, help_link)
         return __success({"next_step": "Notify the user that the link was sent to their private chat"})

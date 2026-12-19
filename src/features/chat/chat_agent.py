@@ -15,7 +15,6 @@ from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.external_tool import ToolType
 from features.integrations import prompt_resolvers
 from features.integrations.integrations import (
-    require_platform_chat,
     resolve_agent_user,
     resolve_external_handle,
     resolve_private_chat_id,
@@ -113,7 +112,7 @@ class ChatAgent:
             platform_private_chat_id = resolve_private_chat_id(self.__di.context.initiator, self.__di.context.origin.chat_type)
             if not platform_private_chat_id:
                 return fallback
-            target_chat = require_platform_chat(platform_private_chat_id, self.__di.context.origin.chat_type, self.__di)
+            target_chat = self.__di.chat_config_service.require_platform_chat(platform_private_chat_id, self.__di.context.origin.chat_type)  # ruff: ignore[line-too-long]
             delivery_di = self.__di.with_target(chat = target_chat)
             self.__di.release_context()
             delivery_di.platform_bot_sdk().send_text_message(delivery_di.target.chat, str(fallback.content))

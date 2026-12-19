@@ -1,6 +1,6 @@
 import unittest
 
-from features.web_browsing.uri_cleanup import simplify_url
+from features.web_browsing.uri_cleanup import extract_domain, simplify_url
 
 
 class URICleanupTest(unittest.TestCase):
@@ -48,3 +48,15 @@ class URICleanupTest(unittest.TestCase):
     def test_keep_subdomains_removes_all_tracking_params(self):
         url = "https://www.example.com?utm_source=x&utm_medium=y"
         self.assertEqual(simplify_url(url, strip_subdomains = False), "https://www.example.com")
+
+    def test_extract_domain(self):
+        test_cases = [
+            ("https://www.example.com/path", "example.com"),
+            ("https://data-api.ecb.europa.eu/service/data", "data-api.ecb.europa.eu"),
+            ("https://WWW.Sub.Example.COM:8080/page", "sub.example.com"),
+            ("http://openplzapi.org", "openplzapi.org"),
+            ("", ""),
+        ]
+        for url, expected in test_cases:
+            with self.subTest(url = url):
+                self.assertEqual(extract_domain(url), expected)

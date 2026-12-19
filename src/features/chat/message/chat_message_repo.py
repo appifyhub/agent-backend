@@ -43,10 +43,13 @@ class ChatMessageRepository:
         include_temporary: bool = False,
         cutoff_sent_at: datetime | None = None,
         cutoff_ingestion_order: int | None = None,
+        author_id: UUID | None = None,
     ) -> list[ChatMessage]:
         query = self._db.query(ChatMessageDB).filter(ChatMessageDB.chat_id == chat_id)
         if not include_temporary:
             query = query.filter(ChatMessageDB.is_temporary.is_(False))
+        if author_id is not None:
+            query = query.filter(ChatMessageDB.author_id == author_id)
         if cutoff_sent_at is not None and cutoff_ingestion_order is not None:
             query = query.filter(
                 or_(

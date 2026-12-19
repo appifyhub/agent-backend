@@ -5,7 +5,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from time import sleep
 from typing import Any
-from urllib.parse import urlparse
 
 from di.di import DI
 from features.accounting.usage.decorators.http_usage_tracking_decorator import HTTPUsageTrackingDecorator
@@ -13,6 +12,8 @@ from features.chat.supported_files import resolve_file_type
 from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.external_tool import ToolType
 from features.tools_cache.tools_cache import ToolsCache
+from features.web_browsing.twitter_utils import is_twitter_host
+from features.web_browsing.uri_cleanup import extract_domain
 from util import log
 from util.config import config
 from util.error_codes import EXTERNAL_EMPTY_RESPONSE
@@ -224,9 +225,7 @@ class TwitterStatusFetcher:
                 is_reply = True
                 replied_to_tweet_id = ref_id
 
-        link_previews, text, url_quoted_id = self.__process_urls(text, entity_urls)
-        if not quoted_tweet_id and url_quoted_id:
-            quoted_tweet_id = url_quoted_id
+        link_previews, text, quoted_tweet_id = self.__process_urls(text, entity_urls, quoted_tweet_id)
 
         return TweetData(
             user = user,
@@ -244,58 +243,58 @@ class TwitterStatusFetcher:
         self,
         text: str,
         entity_urls: list[dict[str, Any]],
+        quoted_tweet_id: str | None = None,
     ) -> tuple[list[TweetLinkPreview], str, str | None]:
         link_previews: list[TweetLinkPreview] = []
         tco_urls_to_strip: set[str] = set()
-        quoted_tweet_id: str | None = None
+        tco_replacements: dict[str, str] = {}
 
         for entity in entity_urls:
             tco_url = entity.get("url") or ""
-            expanded = entity.get("expanded_url") or ""
+            expanded = entity.get("unwound_url") or entity.get("expanded_url") or ""
 
             if not tco_url:
                 continue
 
-            is_media_self_ref = f"/status/{self.__tweet_id}/" in expanded
-            is_twitter_domain = any(
-                d in expanded for d in ["x.com/", "twitter.com/"]
-            )
+            is_twitter = is_twitter_host(expanded)
+            is_media_self_ref = is_twitter and f"/status/{self.__tweet_id}/" in expanded
 
             if is_media_self_ref:
                 tco_urls_to_strip.add(tco_url)
-            elif is_twitter_domain:
+                continue
+
+            if is_twitter:
                 qt_id = self.__extract_tweet_id_from_url(expanded)
-                if qt_id:
+                if qt_id and (quoted_tweet_id is None or quoted_tweet_id == qt_id):
                     quoted_tweet_id = qt_id
                     tco_urls_to_strip.add(tco_url)
-            else:
-                tco_urls_to_strip.add(tco_url)
-                title = entity.get("title") or None
-                description = entity.get("description") or None
-                if title or description:
-                    images = entity.get("images") or []
-                    og_image_url = images[0].get("url") if images else None
-                    parsed = urlparse(expanded)
-                    domain = parsed.hostname or ""
-                    if domain.startswith("www."):
-                        domain = domain[4:]
-                    parts = domain.split(".")
-                    if len(parts) > 2:
-                        domain = ".".join(parts[-2:])
-                    link_previews.append(
-                        TweetLinkPreview(
-                            title = title,
-                            description = description,
-                            og_image_url = og_image_url,
-                            expanded_url = expanded,
-                            domain = domain,
-                        ),
-                    )
+                    continue
+
+            if expanded:
+                tco_replacements[tco_url] = expanded
+            title = entity.get("title") or None
+            description = entity.get("description") or None
+            if title or description:
+                images = entity.get("images") or []
+                og_image_url = images[0].get("url") if images else None
+                link_previews.append(
+                    TweetLinkPreview(
+                        title = title,
+                        description = description,
+                        og_image_url = og_image_url,
+                        expanded_url = expanded,
+                        domain = extract_domain(expanded),
+                    ),
+                )
+
+        for tco_url, replacement in tco_replacements.items():
+            text = text.replace(tco_url, replacement)
 
         for tco_url in tco_urls_to_strip:
             text = text.replace(tco_url, "")
 
-        text = re.sub(r" +", " ", text).strip()
+        if tco_urls_to_strip:
+            text = self.__clean_stripped_text(text)
         return link_previews, text, quoted_tweet_id
 
     @staticmethod
@@ -305,6 +304,11 @@ class TwitterStatusFetcher:
             return parts[1].split("?")[0].split("/")[0]
         return None
 
+    @staticmethod
+    def __clean_stripped_text(text: str) -> str:
+        lines = [re.sub(r" +", " ", line).strip() for line in text.splitlines()]
+        return "\n".join(lines).strip()
+
     def __resolve_content(self, response: dict[str, Any]) -> str:
         try:
             post_data = response.get("data") or {}
@@ -313,6 +317,8 @@ class TwitterStatusFetcher:
             post_language = post_data.get("lang") or "<No language given>"
             note_tweet = post_data.get("note_tweet") or {}
             post_text = note_tweet.get("text") or post_data.get("text") or "<No text posted>"
+            entities = note_tweet.get("entities") or post_data.get("entities") or {}
+            post_text = self.__expand_text_urls(post_text, entities.get("urls") or [])
 
             users = includes.get("users") or []
             user = users[0] if users else {}
@@ -336,6 +342,20 @@ class TwitterStatusFetcher:
             return "\n—\n".join(sections).strip()
         except Exception as e:
             raise ExternalServiceError("Error formatting tweet content", EXTERNAL_EMPTY_RESPONSE) from e
+
+    def __expand_text_urls(self, text: str, entity_urls: list[dict[str, Any]]) -> str:
+        stripped_any = False
+        for entity in entity_urls:
+            tco_url = entity.get("url") or ""
+            expanded = entity.get("unwound_url") or entity.get("expanded_url") or ""
+            if not tco_url:
+                continue
+            if is_twitter_host(expanded) and f"/status/{self.__tweet_id}/" in expanded:
+                text = text.replace(tco_url, "")
+                stripped_any = True
+            elif expanded:
+                text = text.replace(tco_url, expanded)
+        return self.__clean_stripped_text(text) if stripped_any else text
 
     def __resolve_photo_contents(self, includes: dict[str, Any], additional_context: str | None) -> list[str]:
         log.t(f"Resolving photo contents for tweet {self.__tweet_id}")
