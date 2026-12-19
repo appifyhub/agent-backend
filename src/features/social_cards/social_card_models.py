@@ -64,6 +64,13 @@ class SocialLinkPreview:
 
 
 @dataclass
+class SocialLinkReference:
+    index: int
+    expanded_url: str
+    domain: str
+
+
+@dataclass
 class SocialPost:
     platform: SocialPlatformBrand
     author: SocialAuthor
@@ -92,10 +99,19 @@ class SocialLinkPreviewAsset:
 
 
 @dataclass
+class SocialLinkReferenceAsset:
+    index: int
+    expanded_url: str
+    domain: str
+    short_url: str | None = None
+
+
+@dataclass
 class SocialPostRenderAssets:
     avatar_path: Path | None = None
     media: list[SocialMediaAsset] = field(default_factory = list)
     link_previews: list[SocialLinkPreviewAsset] = field(default_factory = list)
+    link_references: list[SocialLinkReferenceAsset] = field(default_factory = list)
     embedded_post: SocialPostRenderAssets | None = None
 
 

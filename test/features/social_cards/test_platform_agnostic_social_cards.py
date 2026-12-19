@@ -15,6 +15,7 @@ from features.social_cards.card_layout import (
     PHOTO_CORNER_RADIUS,
     card_width_from_text,
 )
+from features.social_cards.card_links import prepare_post_links
 from features.social_cards.link_preview import prepare_favicon
 from features.social_cards.social_card_models import (
     SocialCardMode,
@@ -938,3 +939,77 @@ def test_video_card_compositor_truncates_active_item_and_does_not_start_later_it
     _assert_color(final_segment.getpixel((70, 60)), (255, 0, 0))
     _assert_color(final_segment.getpixel((70, 160)), (0, 128, 0))
     _assert_color(final_segment.getpixel((70, 260)), (255, 0, 255))
+
+
+def test_prepare_post_links_strips_trailing_preview_only_links_under_policy_1() -> None:
+    preview = stubs.domain.social_link_preview(expanded_url = "https://example.com/story", domain = "example.com")
+    post = stubs.domain.social_post(
+        text = "Read this article https://example.com/story",
+        link_previews = [preview],
+    )
+
+    prepared, references = prepare_post_links(post)
+
+    assert prepared.text == "Read this article"
+    assert len(prepared.link_previews) == 1
+    assert references == []
+
+
+def test_prepare_post_links_numbers_inline_links_deduplicates_and_caps_previews_at_two() -> None:
+    previews = [
+        stubs.domain.social_link_preview(expanded_url = f"https://api{i}.example.dev", domain = f"api{i}.example.dev")
+        for i in range(1, 4)
+    ]
+    post = stubs.domain.social_post(
+        text = "- A: https://api1.example.dev\n- B: https://api2.example.dev / https://api1.example.dev\n- C: https://api3.example.dev",  # ruff: ignore[line-too-long]
+        link_previews = previews,
+    )
+
+    prepared, references = prepare_post_links(post)
+
+    assert prepared.text == "- A: [1]\n- B: [2] / [1]\n- C: [3]"
+    assert len(prepared.link_previews) == 2
+    assert [(r.index, r.domain) for r in references] == [
+        (1, "api1.example.dev"),
+        (2, "api2.example.dev"),
+        (3, "api3.example.dev"),
+    ]
+
+
+@pytest.mark.usefixtures("local_logos")
+def test_card_template_renders_inline_markers_references_and_embedded_urls() -> None:
+    embedded = stubs.domain.social_post(text = "- Postcodes: http://openplzapi.org", media = [], link_previews = [])
+    post = stubs.domain.social_post(
+        author = stubs.domain.social_author(handle = "@jane_doe", avatar_url = None),
+        text = "Check [1] and literal [9]",
+        media = [],
+        link_previews = [],
+        embedded_post = embedded,
+    )
+    assets = stubs.domain.social_post_render_assets(
+        avatar_path = None,
+        media = [],
+        link_previews = [],
+        link_references = [
+            stubs.domain.social_link_reference_asset(
+                index = 1,
+                expanded_url = "https://openplzapi.org",
+                domain = "openplzapi.org",
+                short_url = "https://to.appifyhub.com/k8M2p",
+            ),
+        ],
+        embedded_post = stubs.domain.social_post_render_assets(avatar_path = None, media = [], link_previews = []),
+    )
+
+    result = card_template.build_svg(
+        post = post,
+        theme = stubs.domain.theme_colors(),
+        card_width = 800,
+        assets = assets,
+        short_url = "https://to.appifyhub.com/post1",
+    )
+
+    assert "to.appifyhub.com/k8M2p" in result.svg
+    assert " · openplzapi.org" in result.svg
+    assert "openplzapi.org" in result.svg
+    assert "http://openplzapi.org" not in result.svg

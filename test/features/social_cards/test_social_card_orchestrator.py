@@ -178,6 +178,29 @@ class SocialCardOrchestratorTest(TestCase):
         self.assertEqual(result.mode, SocialCardMode.IMAGE)
         self.assertEqual(self.shortener.executions, 1)
 
+    def test_multi_link_post_shortens_unique_links_and_short_circuits_on_error(self):
+        payload = stubs.external.x_tweet_response(
+            data = {
+                "text": "Truncated",
+                "note_tweet": {
+                    "text": "- A: https://t.co/a\n- B: https://t.co/b\n- Again: https://t.co/a",
+                    "entities": {"urls": [
+                        {"url": "https://t.co/a", "expanded_url": "https://openplzapi.org"},
+                        {"url": "https://t.co/b", "expanded_url": "https://photon.komoot.io"},
+                    ]},
+                },
+            },
+        )
+        self.http.responses[self.api_url].append(stubs.external.http_json_response(payload))
+        self.shortener.requested_urls.clear()
+        result = self.orchestrator.execute(self.post_url)
+
+        self.assertEqual(result.mode, SocialCardMode.IMAGE)
+        self.assertEqual(
+            self.shortener.requested_urls,
+            ["https://openplzapi.org", "https://photon.komoot.io", self.post_url],
+        )
+
     def test_recursive_assets_are_cleaned_after_success(self):
         self.tweet.quoted_tweet_id = "987654321"
         self.tweet.user.profile_image_url = "https://example.com/avatar.jpg"

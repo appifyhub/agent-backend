@@ -7,6 +7,7 @@ from features.external_tools.configured_tool import ConfiguredTool
 from features.external_tools.external_tool import ToolType
 from features.social_cards import card_renderer, video_card_compositor
 from features.social_cards.asset_workspace import SocialCardAssetWorkspace
+from features.social_cards.card_links import prepare_post_links
 from features.social_cards.link_preview import fetch_og_image_url, find_favicon_urls, prepare_favicon
 from features.social_cards.providers.social_post_provider import SocialPostProvider
 from features.social_cards.social_card_models import (
@@ -15,6 +16,8 @@ from features.social_cards.social_card_models import (
     SocialCardTemplateResult,
     SocialCardVideoInput,
     SocialLinkPreviewAsset,
+    SocialLinkReference,
+    SocialLinkReferenceAsset,
     SocialMediaAsset,
     SocialMediaItem,
     SocialPost,
@@ -51,15 +54,31 @@ class SocialCardOrchestrator:
     def execute(self, url: str, mode: SocialCardMode | None = None) -> SocialCardRenderResult:
         provider = self.__require_provider_for(url)
         post = provider.fetch(url)
+        prepared_post, link_references = prepare_post_links(post)
+        shortened_urls: dict[str, str | None] = {}
+        shortener_available = True
+
+        def shorten(target_url: str) -> str | None:
+            nonlocal shortener_available
+            if target_url in shortened_urls:
+                return shortened_urls[target_url]
+            if not shortener_available:
+                return None
+            result_url = self.__shorten_url(target_url)
+            if result_url is None:
+                shortener_available = False
+            shortened_urls[target_url] = result_url
+            return result_url
+
         with SocialCardAssetWorkspace(self.__di.photo_downloader()) as workspace:
-            assets = self.__resolve_assets(post, workspace)
+            assets = self.__resolve_assets(prepared_post, workspace, shorten, link_references)
             theme = pick_theme(assets.avatar_path, [asset.path for asset in assets.media])
-            short_url = self.__shorten_url(post.source_url)
+            short_url = shorten(prepared_post.source_url) or prepared_post.source_url
             static_output_path = workspace.new_path(".png")
 
             try:
                 template = card_renderer.render(
-                    post = post,
+                    post = prepared_post,
                     theme = theme,
                     assets = assets,
                     output_path = static_output_path,
@@ -70,7 +89,7 @@ class SocialCardOrchestrator:
 
             output_path = static_output_path
             output_mode = SocialCardMode.IMAGE
-            dynamic_media = [media for media in post.media if media.dynamic_media]
+            dynamic_media = [media for media in prepared_post.media if media.dynamic_media]
             if mode != SocialCardMode.IMAGE and dynamic_media:
                 dynamic_output_path = workspace.new_path(".mp4")
                 try:
@@ -108,15 +127,33 @@ class SocialCardOrchestrator:
                 return api_tool
         return None
 
-    def __resolve_assets(self, post: SocialPost, workspace: SocialCardAssetWorkspace) -> SocialPostRenderAssets:
+    def __resolve_assets(
+        self,
+        post: SocialPost,
+        workspace: SocialCardAssetWorkspace,
+        shorten,
+        link_references: list[SocialLinkReference] | None = None,
+    ) -> SocialPostRenderAssets:
         avatar_path = workspace.download_image(post.author.avatar_url) if post.author.avatar_url else None
         media_assets = self.__resolve_media_assets(post, workspace)
-        link_preview_assets = self.__resolve_link_preview_assets(post, workspace, has_post_media = bool(media_assets))
-        embedded_assets = self.__resolve_assets(post.embedded_post, workspace) if post.embedded_post else None
+        link_preview_assets = self.__resolve_link_preview_assets(
+            post, workspace, has_post_media = bool(media_assets), shorten = shorten,
+        )
+        link_reference_assets = [
+            SocialLinkReferenceAsset(
+                index = reference.index,
+                expanded_url = reference.expanded_url,
+                domain = reference.domain,
+                short_url = shorten(reference.expanded_url),
+            )
+            for reference in (link_references or [])
+        ]
+        embedded_assets = self.__resolve_assets(post.embedded_post, workspace, shorten) if post.embedded_post else None
         return SocialPostRenderAssets(
             avatar_path = avatar_path,
             media = media_assets,
             link_previews = link_preview_assets,
+            link_references = link_reference_assets,
             embedded_post = embedded_assets,
         )
 
@@ -165,6 +202,7 @@ class SocialCardOrchestrator:
         post: SocialPost,
         workspace: SocialCardAssetWorkspace,
         has_post_media: bool,
+        shorten,
     ) -> list[SocialLinkPreviewAsset]:
         link_preview_assets: list[SocialLinkPreviewAsset] = []
         for link_preview in post.link_previews:
@@ -182,7 +220,7 @@ class SocialCardOrchestrator:
                     link_preview = link_preview,
                     og_image_path = og_image_path,
                     favicon_path = favicon_path,
-                    short_url = self.__shorten_url(link_preview.expanded_url),
+                    short_url = shorten(link_preview.expanded_url),
                 ),
             )
         return link_preview_assets
@@ -201,10 +239,10 @@ class SocialCardOrchestrator:
                     return favicon_path
         return None
 
-    def __shorten_url(self, url: str) -> str:
+    def __shorten_url(self, url: str) -> str | None:
         try:
             valid_until = datetime.now() + timedelta(days = 365)
             return self.__di.url_shortener(url, valid_until = valid_until).execute()
         except Exception as e:
             log.w("URL shortening failed, using original URL", e)
-            return url
+            return None

@@ -40,6 +40,7 @@ from features.social_cards.card_utils import (
     render_text_segments,
     rounded_rect_path,
     text_width,
+    word_wrap_truncate,
 )
 from features.social_cards.embedded_post import render_embedded_post
 from features.social_cards.link_preview import render_link_previews
@@ -56,7 +57,9 @@ from util.config import config
 _FONT_B64: str | None = None
 _LOGO_CACHE: dict[str, bytes] = {}
 
-_SPECIAL_TOKEN_RE = re.compile(r"(https?://\S+|www\.\S+|@\w+|#\w+|\$[A-Za-z]+)")
+_SPECIAL_TOKEN_RE = re.compile(r"(https?://\S+|www\.\S+|@\w+|#\w+|\$[A-Za-z]+|\[\d+\])")
+FONT_SIZE_REF = 18
+LINE_HEIGHT_REF = 26
 
 
 def _font_b64() -> str:
@@ -142,15 +145,24 @@ def _word_wrap(text: str, max_width: int, font_size: int) -> list[str]:
     return lines or [""]
 
 
-def _line_to_segments(line: str, normal_fill: str, accent: str) -> list[tuple[str, str, str, bool]]:
+def _line_to_segments(
+    line: str,
+    normal_fill: str,
+    accent: str,
+    reference_indices: set[int] | None = None,
+) -> list[tuple[str, str, str, bool]]:
     segments: list[tuple[str, str, str, bool]] = []
     parts = _SPECIAL_TOKEN_RE.split(line)
     for i, part in enumerate(parts):
         if not part:
             continue
         is_special = i % 2 == 1
-        fill = accent if is_special else normal_fill
-        decoration = ' text-decoration="underline"' if is_special else ""
+        if is_special and part.startswith("[") and part.endswith("]"):
+            fill = accent if reference_indices and int(part[1:-1]) in reference_indices else normal_fill
+            decoration = ""
+        else:
+            fill = accent if is_special else normal_fill
+            decoration = ' text-decoration="underline"' if is_special else ""
         for sub_text, is_emoji in emoji_split(part):
             if sub_text:
                 segments.append((sub_text, fill, decoration, is_emoji))
@@ -352,17 +364,17 @@ def build_svg(
         y += len(title_lines) * LINE_HEIGHT_TITLE + CARD_SECTION_GAP
 
     # Post body with colored tokens
+    reference_indices = {ref.index for ref in assets.link_references}
     if post.text and post.text.strip():
         lines = _word_wrap(post.text, inner_w, FONT_SIZE_BODY)
         for i, ln in enumerate(lines):
             line_y = y + FONT_SIZE_BODY + i * LINE_HEIGHT_BODY
-            segments = _line_to_segments(ln, theme.text_color, accent)
+            segments = _line_to_segments(ln, theme.text_color, accent, reference_indices = reference_indices)
             if not segments:
                 continue
             line_elems, _ = render_text_segments(segments, body_x, line_y, FONT_SIZE_BODY, theme.text_color)
             content.extend(line_elems)
         y += len(lines) * LINE_HEIGHT_BODY + CARD_SECTION_GAP
-
     # Link previews (above photos)
     if assets.link_previews:
         lp_defs, lp_content, lp_height = render_link_previews(
@@ -518,6 +530,56 @@ def build_svg(
                 _add_cell(asset, body_x, y, inner_w, ph, tl, tr, br, bl)
                 y += ph + (PHOTO_GAP if not is_last else 0)
 
+        y += CARD_SECTION_GAP
+
+    # Link references (single column, one link per line)
+    if assets.link_references:
+        content.append(
+            f'<line x1="{body_x}" y1="{y}" x2="{body_x + inner_w}" y2="{y}" '
+            f'stroke="{theme.text_color}" stroke-opacity="{DIVIDER_OPACITY}" stroke-width="1"/>',
+        )
+        y += CARD_SECTION_GAP
+        for ref in assets.link_references:
+            baseline_y = y + FONT_SIZE_REF
+            prefix = f"[{ref.index}] "
+            prefix_w = text_width(prefix, FONT_SIZE_REF)
+            content.append(
+                f'<text x="{body_x}" y="{baseline_y}" font-family="{FONT_NAME}" font-size="{FONT_SIZE_REF}" '
+                f'fill="{accent}" xml:space="preserve">{escape_xml(prefix)}</text>',
+            )
+            avail_w = max(inner_w - prefix_w, 40)
+            short_display = (
+                ref.short_url.removeprefix("https://").removeprefix("http://")
+                if ref.short_url and ref.short_url != ref.expanded_url
+                else None
+            )
+            if short_display:
+                short_text = word_wrap_truncate(short_display, avail_w, FONT_SIZE_REF, 1)[0]
+                short_x = body_x + prefix_w
+                content.append(
+                    f'<text x="{short_x}" y="{baseline_y}" font-family="{FONT_NAME}" font-size="{FONT_SIZE_REF}" '
+                    f'fill="{theme.text_color}" fill-opacity="0.9" '
+                    f'xml:space="preserve">{escape_xml(short_text)}</text>',
+                )
+                short_w = text_width(short_text, FONT_SIZE_REF)
+                space_w = text_width(" ", FONT_SIZE_REF)
+                domain_avail_w = avail_w - short_w - space_w
+                if ref.domain and domain_avail_w > 40:
+                    domain_text = word_wrap_truncate(f"· {ref.domain}", domain_avail_w, FONT_SIZE_REF, 1)[0]
+                    content.append(
+                        f'<text x="{short_x + short_w}" y="{baseline_y}" font-family="{FONT_NAME}" '
+                        f'font-size="{FONT_SIZE_REF}" fill="{theme.text_color}" fill-opacity="0.55" '
+                        f'xml:space="preserve">{escape_xml(f" {domain_text}")}</text>',
+                    )
+            else:
+                fallback_display = ref.expanded_url.removeprefix("https://").removeprefix("http://")
+                fallback_text = word_wrap_truncate(fallback_display, avail_w, FONT_SIZE_REF, 1)[0]
+                content.append(
+                    f'<text x="{body_x + prefix_w}" y="{baseline_y}" font-family="{FONT_NAME}" '
+                    f'font-size="{FONT_SIZE_REF}" fill="{theme.text_color}" fill-opacity="0.9" '
+                    f'xml:space="preserve">{escape_xml(fallback_text)}</text>',
+                )
+            y += LINE_HEIGHT_REF
         y += CARD_SECTION_GAP
 
     # Footer — align icon center to text cap-height center
