@@ -89,6 +89,21 @@ class _ContextLibrary:
         ).strip(),
     )
 
+    copywriting_pr_description_update = PromptFragment(
+        id = "copywriting_pr_description_update",
+        section = PromptSection.context,
+        content = (
+            "This can be a new GitHub pull request description or an update to an existing one. "
+            "Your input contains both the new release changes and the existing pull request description. "
+            "Discard placeholder text (such as 'Coming soon…') and temporary work-in-progress notes "
+            "(such as 'cleaning up, full description is coming later'). "
+            "If the existing description contains substantive author notes or reminders (such as highlighting "
+            "a migration or breaking change), incorporate that substance naturally without echoing raw reminder text. "
+            "Treat statistics (such as commit counts) as optional context — include them only if helpful and accurate. "
+            "Note that consecutive PR updates usually represent a new patch version unless specified otherwise. "
+        ).strip(),
+    )
+
     copywriting_new_system_event = PromptFragment(
         id = "copywriting_new_system_event",
         section = PromptSection.context,
@@ -542,6 +557,16 @@ class _FormatLibrary:
             'For example, "This version brings 3 new features ...". (then be creative here, focus on helping the humans) '
             "You should put the title and the short description at the top of your release summary. "
             "Make sure you are spreading AI-positive vibes and try to boost the release, in a professional and helpful way! "
+        ).strip(),
+    )
+
+    copywriting_pr_description_update = PromptFragment(
+        id = "copywriting_pr_description_update",
+        section = PromptSection.format,
+        content = (
+            "If the existing description already summarizes earlier versions for this pull request, "
+            "preserve those highlights in explicit version subsections ordered newest-first (for example, "
+            "'### v3.2.1' above '### v3.2.0') under a single top title and overview reflecting the latest version. "
         ).strip(),
     )
 

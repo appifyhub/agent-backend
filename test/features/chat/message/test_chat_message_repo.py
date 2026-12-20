@@ -300,6 +300,72 @@ class ChatMessageRepositoryTest(unittest.TestCase):
 
         self.assertEqual([message.message_id for message in result], ["message2", "message1"])
 
+    def test_get_latest_by_chat_filters_by_author_before_limit(self):
+        chat = self.di.chat_config_repo.save(
+            stubs.domain.chat_config(
+                chat_id = uuid5(NAMESPACE_URL, "chat:chat1"),
+                external_id = "chat1",
+            ),
+        )
+        target_author = self.di.user_repo.save(
+            stubs.domain.user(
+                id = uuid5(NAMESPACE_URL, "user:1"),
+                telegram_user_id = 1,
+                whatsapp_user_id = None,
+                connect_key = "TEST-USER-1",
+            ),
+        )
+        other_author = self.di.user_repo.save(
+            stubs.domain.user(
+                id = uuid5(NAMESPACE_URL, "user:2"),
+                telegram_user_id = 2,
+                whatsapp_user_id = None,
+                connect_key = "TEST-USER-2",
+            ),
+        )
+        base_time = datetime(2026, 1, 2, 12, 0, 0)
+        self.repo.save(
+            stubs.domain.chat_message(
+                chat_id = chat.chat_id,
+                message_id = "target-older",
+                sent_at = base_time,
+                author_id = target_author.id,
+                ingestion_order = None,
+            ),
+        )
+        self.repo.save(
+            stubs.domain.chat_message(
+                chat_id = chat.chat_id,
+                message_id = "target-latest",
+                sent_at = base_time + timedelta(minutes = 1),
+                author_id = target_author.id,
+                ingestion_order = None,
+            ),
+        )
+        self.repo.save(
+            stubs.domain.chat_message(
+                chat_id = chat.chat_id,
+                message_id = "target-temp",
+                sent_at = base_time + timedelta(minutes = 2),
+                author_id = target_author.id,
+                is_temporary = True,
+                ingestion_order = None,
+            ),
+        )
+        self.repo.save(
+            stubs.domain.chat_message(
+                chat_id = chat.chat_id,
+                message_id = "other-newest",
+                sent_at = base_time + timedelta(minutes = 3),
+                author_id = other_author.id,
+                ingestion_order = None,
+            ),
+        )
+
+        result = self.repo.get_latest_by_chat(chat.chat_id, limit = 1, author_id = target_author.id)
+
+        self.assertEqual([message.message_id for message in result], ["target-latest"])
+
     def test_save_exactly_replaces_non_identity_fields_from_independent_snapshot(self):
         chat = self.di.chat_config_repo.save(
             stubs.domain.chat_config(

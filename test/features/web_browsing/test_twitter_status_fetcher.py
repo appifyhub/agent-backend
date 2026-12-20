@@ -322,6 +322,7 @@ class TwitterStatusFetcherTest(TestCase):
         self.assertEqual(preview.domain, "example.com")
         self.assertEqual(preview.og_image_url, "https://example.com/og.jpg")
         self.assertNotIn("https://t.co/link1", result.text)
+        self.assertIn("https://www.example.com/article", result.text)
 
     def test_as_structured_unescapes_html_entities(self):
         self.http.responses[self.api_url].append(external.http_json_response(external.x_tweet_response(
@@ -376,3 +377,39 @@ class TwitterStatusFetcherTest(TestCase):
         self.assertTrue(result.is_reply)
         self.assertEqual(result.replied_to_tweet_id, "444555666")
         self.assertEqual(result.quoted_tweet_id, "777888999")
+
+    def test_as_structured_preserves_external_links_without_preview_and_subdomains(self):
+        self.http.responses[self.api_url].append(external.http_json_response(external.x_tweet_response(
+            data = {
+                "text": "Truncated",
+                "note_tweet": {
+                    "text": "- News: https://t.co/a\n- Files: https://t.co/b",
+                    "entities": {"urls": [
+                        {"url": "https://t.co/a", "expanded_url": "https://tagesschau.api.bund.dev/feed"},
+                        {"url": "https://t.co/b", "expanded_url": "https://dropbox.com/file"},
+                    ]},
+                },
+            },
+        )))
+
+        result = self.fetcher.as_structured()
+
+        self.assertEqual(result.link_previews, [])
+        self.assertIsNone(result.quoted_tweet_id)
+        self.assertEqual(result.text, "- News: https://tagesschau.api.bund.dev/feed\n- Files: https://dropbox.com/file")
+
+    def test_as_text_expands_external_urls_and_strips_self_media(self):
+        self.http.responses[self.api_url].append(external.http_json_response(external.x_tweet_response(
+            data = {
+                "text": "Check https://t.co/ext https://t.co/pic",
+                "entities": {"urls": [
+                    {"url": "https://t.co/ext", "expanded_url": "https://openplzapi.org"},
+                    {"url": "https://t.co/pic", "expanded_url": f"https://x.com/me/status/{self.tweet_id}/photo/1"},
+                ]},
+            },
+        )))
+
+        result = self.fetcher.as_text()
+
+        self.assertIn("Check https://openplzapi.org", result)
+        self.assertNotIn("https://t.co/pic", result)

@@ -62,6 +62,7 @@ from features.social_cards.social_card_models import (
     SocialDynamicMedia,
     SocialLinkPreview,
     SocialLinkPreviewAsset,
+    SocialLinkReferenceAsset,
     SocialMediaAsset,
     SocialMediaItem,
     SocialMediaKind,
@@ -794,6 +795,16 @@ def social_link_preview_asset(**overrides: Any) -> SocialLinkPreviewAsset:
     if "link_preview" not in overrides:
         defaults["link_preview"] = social_link_preview()
     return SocialLinkPreviewAsset(**(defaults | overrides))
+
+
+def social_link_reference_asset(**overrides: Any) -> SocialLinkReferenceAsset:
+    defaults: dict[str, Any] = {
+        "index": 1,
+        "expanded_url": "https://openplzapi.org",
+        "domain": "openplzapi.org",
+        "short_url": "https://to.appifyhub.com/k8M2p",
+    }
+    return SocialLinkReferenceAsset(**(defaults | overrides))
 
 
 def social_post_render_assets(**overrides: Any) -> SocialPostRenderAssets:

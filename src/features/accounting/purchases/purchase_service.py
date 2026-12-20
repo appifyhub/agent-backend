@@ -9,7 +9,6 @@ from features.accounting.purchases.purchase_record import PurchaseRecord
 from features.announcements.sys_announcements_service import SysAnnouncementsService
 from features.external_tools.intelligence_presets import default_tool_for
 from features.integrations.integration_config import THE_AGENT
-from features.integrations.integrations import resolve_best_notification_chat
 from util import log
 from util.config import config
 from util.error_codes import ANNOUNCEMENT_NOT_RECEIVED, CHAT_CONFIG_NOT_FOUND
@@ -180,13 +179,13 @@ class PurchaseService:
             # resolve the purchaser's best delivery method
             user_scoped_di = self.__di.with_context(initiator = record.user_id).refreshed()
             purchaser = user_scoped_di.context.initiator
-            target_chat = resolve_best_notification_chat(purchaser, user_scoped_di)
+            target_chat = user_scoped_di.chat_config_service.resolve_best_notification_chat(purchaser)
             if target_chat is None:
                 raise NotFoundError("Cannot resolve target chat for announcement", CHAT_CONFIG_NOT_FOUND)
             user_scoped_di.spending_service.validate_message_delivery_pre_flight(target_chat, purchaser.id)
             user_scoped_di.release_context()
             target_chat, announcement = user_scoped_di.sys_announcements_service(
-                raw_message,
+                raw_information = raw_message,
                 target_chat = target_chat,
                 configured_tool = configured_tool,
             ).execute()

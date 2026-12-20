@@ -1,3 +1,4 @@
+from base64 import b64encode
 from dataclasses import replace
 from typing import cast
 from unittest import TestCase
@@ -241,6 +242,64 @@ class ReleaseSummaryResponderTest(TestCase):
             self.assertEqual([message["text"] for message in self.bot.get_sent_messages(external_id)], ["English summary"])
         for external_id in ("456", "789", "sss"):
             self.assertEqual([message["text"] for message in self.bot.get_sent_messages(external_id)], ["Translated summary"])
+
+    def test_existing_pr_body_generates_isolated_pr_summary(self):
+        chat = self.di.chat_config_repo.save(stubs.domain.chat_config(
+            release_notifications = ChatConfigDB.ReleaseNotifications.all,
+        ))
+        existing_pr_body = "Coming soon…\n\nDon't forget to mention the preset migration."
+        payload = stubs.api.release_output_payload(
+            existing_pr_body_b64 = b64encode(existing_pr_body.encode()).decode(),
+        )
+        self.model.responses.extend([
+            stubs.external.ai_message(content = "## Release summary"),
+            stubs.external.ai_message(content = "## PR summary with migration"),
+        ])
+
+        result = respond_with_summary(payload, self.di)
+
+        self.assertEqual(result["summary"], "Release summary")
+        self.assertEqual(result["pr_summary"], "PR summary with migration")
+        self.assertEqual(result["summaries_created"], 2)
+        self.assertEqual([message["text"] for message in self.bot.get_sent_messages(chat.external_id)], ["Release summary"])
+        self.assertEqual(len(self.model.prompts), 2)
+        self.assertEqual(self.model.prompts[0][-1].content, "notes")
+        self.assertIn("# New release changes\n\nnotes", str(self.model.prompts[1][-1].content))
+        self.assertIn(f"# Existing PR description\n\n{existing_pr_body}", str(self.model.prompts[1][-1].content))
+        self.assertIn("new GitHub pull request description or an update to an existing one", str(self.model.prompts[1][0].content))
+
+    def test_existing_pr_body_invalid_base64_falls_back(self):
+        chat = self.di.chat_config_repo.save(stubs.domain.chat_config(
+            release_notifications = ChatConfigDB.ReleaseNotifications.all,
+        ))
+        payload = stubs.api.release_output_payload(existing_pr_body_b64 = "not-valid-base64!!!")
+        self.model.responses.append(stubs.external.ai_message(content = "Release summary"))
+
+        result = respond_with_summary(payload, self.di)
+
+        self.assertEqual(result["summary"], "Release summary")
+        self.assertEqual(result["pr_summary"], "")
+        self.assertEqual(result["summaries_created"], 1)
+        self.assertEqual([message["text"] for message in self.bot.get_sent_messages(chat.external_id)], ["Release summary"])
+
+    def test_existing_pr_body_llm_failure_falls_back(self):
+        chat = self.di.chat_config_repo.save(stubs.domain.chat_config(
+            release_notifications = ChatConfigDB.ReleaseNotifications.all,
+        ))
+        payload = stubs.api.release_output_payload(
+            existing_pr_body_b64 = b64encode(b"Previous beta summary").decode(),
+        )
+        self.model.responses.extend([
+            stubs.external.ai_message(content = "Release summary"),
+            ExternalServiceError("PR generation failed", UNEXPECTED_ERROR),
+        ])
+
+        result = respond_with_summary(payload, self.di)
+
+        self.assertEqual(result["summary"], "Release summary")
+        self.assertEqual(result["pr_summary"], "")
+        self.assertEqual(result["summaries_created"], 1)
+        self.assertEqual([message["text"] for message in self.bot.get_sent_messages(chat.external_id)], ["Release summary"])
 
     def test_summarization_failure(self):
         chat = self.di.chat_config_repo.save(stubs.domain.chat_config(

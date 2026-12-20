@@ -19,6 +19,11 @@ CREDENTIAL_PARAMS = frozenset({
 })
 
 
+def extract_domain(url: str) -> str:
+    hostname = (urlparse(url).hostname or "").lower()
+    return hostname.removeprefix("www.")
+
+
 def simplify_url(url: str, strip_subdomains: bool = True) -> str:
     # split into domain part and query+fragment part for cleanup
     url_parts = url.split("?")

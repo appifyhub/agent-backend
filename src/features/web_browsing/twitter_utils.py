@@ -1,3 +1,5 @@
+from urllib.parse import urlparse
+
 import requests
 
 from features.web_browsing.uri_cleanup import simplify_url
@@ -5,6 +7,15 @@ from util import log
 from util.config import config
 from util.http_client import HTTPClient
 from util.url_guard import guarded_get
+
+
+def is_twitter_host(url: str) -> bool:
+    hostname = (urlparse(url).hostname or "").lower()
+    return (
+        hostname in {"x.com", "twitter.com"}
+        or hostname.endswith(".x.com")
+        or hostname.endswith(".twitter.com")
+    )
 
 
 def resolve_tweet_id(url: str, http_client: HTTPClient = requests) -> str | None:

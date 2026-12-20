@@ -95,6 +95,7 @@ def chat(
 def copywriting_new_release_version(
     chat_type: ChatConfigDB.ChatType,
     target_chat: ChatConfig | None,
+    include_existing_pr_body: bool = False,
 ) -> str:
     # add generic components to prepare the composer
     agent_user = resolve_agent_user(chat_type)
@@ -143,13 +144,19 @@ def copywriting_new_release_version(
                 .add_variables((PromptVar.agent_username, agent_user.whatsapp_user_id or PLACEHOLDER_NO_DATA))
             ).render()
         case ChatConfigDB.ChatType.github:
+            github_fragments = [
+                prompt_library.styles.copywriting_new_release_version_github,
+                prompt_library.formats.post_github,
+                prompt_library.formats.copywriting_new_release_version_github,
+            ]
+            if include_existing_pr_body:
+                github_fragments.extend([
+                    prompt_library.contexts.copywriting_pr_description_update,
+                    prompt_library.formats.copywriting_pr_description_update,
+                ])
             return (
                 composer
-                .add_fragments(
-                    prompt_library.styles.copywriting_new_release_version_github,
-                    prompt_library.formats.post_github,
-                    prompt_library.formats.copywriting_new_release_version_github,
-                )
+                .add_fragments(*github_fragments)
                 .add_variables((PromptVar.agent_username, config.github_bot_username or PLACEHOLDER_NO_DATA))
             ).render()
     raise ConfigurationError(f"Unsupported chat type: {chat_type}", UNSUPPORTED_CHAT_TYPE)

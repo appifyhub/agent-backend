@@ -3,7 +3,6 @@ from typing import Literal
 
 from di.di import DI
 from features.integrations.integrations import (
-    require_platform_chat,
     resolve_agent_user,
     resolve_external_handle,
     resolve_private_chat_id,
@@ -135,5 +134,5 @@ class CommandProcessor:
 
     def __with_private_delivery_target(self) -> DI:
         platform_private_chat_id = resolve_private_chat_id(self.__di.context.initiator, self.__di.context.origin.chat_type) or "-1"  # ruff: ignore[line-too-long]
-        target_chat = require_platform_chat(platform_private_chat_id, self.__di.context.origin.chat_type, self.__di)
+        target_chat = self.__di.chat_config_service.require_platform_chat(platform_private_chat_id, self.__di.context.origin.chat_type)  # ruff: ignore[line-too-long]
         return self.__di.with_target(chat = target_chat)

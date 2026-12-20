@@ -15,7 +15,6 @@ from features.integrations.integration_config import THE_AGENT
 from features.integrations.integrations import (
     format_handle,
     lookup_user_by_handle,
-    resolve_best_notification_chat,
     resolve_external_handle,
     user_to_participant,
 )
@@ -246,7 +245,7 @@ class CreditTransferService:
     def __try_to_send_notification(self, target: User, raw_message: str):
         log.d(f"Trying to send transfer notification to user {target.id.hex}...")
         try:
-            target_chat = resolve_best_notification_chat(target, self.__di)
+            target_chat = self.__di.chat_config_service.resolve_best_notification_chat(target)
             if not target_chat:
                 log.d(f"No eligible chat found for user {target.id.hex}, skipping notification")
                 return
