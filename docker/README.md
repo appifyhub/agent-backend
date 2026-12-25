@@ -19,7 +19,7 @@ Stopping the stack preserves its named volumes. Adding `--volumes` to `down` del
 
 The basic `Dockerfile` is available in the project's root directory. It copies the necessary files into the image and installs the dependencies; tests are not executed during builds.
 
-Compose uses the published `appifyhub/the-agent:latest` image by default.
+Compose uses the published `appifyhub/abot-backend:latest` image by default.
 
 ### How do I reconfigure the project properties?
 

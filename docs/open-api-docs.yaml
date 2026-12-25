@@ -1,8 +1,8 @@
 openapi: 3.0.3
 info:
-  title: The Agent's user-facing API
-  description: The user-facing parts of The Agent's API service (excluding system-level endpoints, chat completion, maintenance endpoints, etc.)
-  version: 5.46.1
+  title: Abot's REST API
+  description: The user-facing parts of Abot's REST API service
+  version: 5.47.0
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -1983,7 +1983,7 @@ components:
         pricing_url:
           type: string
           format: uri
-          description: Vendor pricing source, or The Agent's website for internal tools
+          description: Vendor pricing source, or the project website for internal tools
         input_1m_tokens:
           type: number
           nullable: true

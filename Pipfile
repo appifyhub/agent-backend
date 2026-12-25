@@ -55,7 +55,7 @@ opentelemetry-instrumentation-httpx = "~=0.67b1"
 pytest = "~=9.2"
 ruff = "~=0.17"
 pre-commit = "~=4.7"
-the-agent = {path = ".", editable = true}
+abot-backend = {path = ".", editable = true}
 pytest-xdist = "~=3.9"
 virtualenv = "==21.14.5"
 
