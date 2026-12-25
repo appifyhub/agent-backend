@@ -6,7 +6,7 @@ name = "pypi"
 [packages]
 fastapi = "~=0.168"
 gunicorn = "~=27.0"
-sqlalchemy = "~=2.1"
+sqlalchemy = { extras = ["asyncio"], version = "~=2.1" }
 psycopg2-binary = "~=2.9"
 alembic = "~=1.20"
 pydantic = "~=2.14"
@@ -55,7 +55,7 @@ opentelemetry-instrumentation-httpx = "~=0.67b1"
 pytest = "~=9.2"
 ruff = "~=0.17"
 pre-commit = "~=4.7"
-the-agent = {path = ".", editable = true}
+abot-backend = {path = ".", editable = true}
 pytest-xdist = "~=3.9"
 virtualenv = "==21.14.5"
 

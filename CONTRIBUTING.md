@@ -4,7 +4,7 @@
 
 #### Thank you! 💚
 
-First off, thank you for considering contributing to this project. It's people like you that make The Agent such a great tool.
+First off, thank you for considering contributing to this project. It's people like you that make Abot such a great tool.
 
 Now let's get down to business.
 
@@ -18,7 +18,7 @@ Without this guide, we're all just making assumptions – the authors of this to
 
 ### What <u>does</u> this tool need?
 
-The Agent is an open source project for a reason, and we love to receive contributions from our community — you!
+Abot is an open source project for a reason, and we love to receive contributions from our community — you!
 
 There are many ways to contribute, from writing tutorials or blog posts, improving the documentation, submitting bug reports / bug fixes / feature requests, or even writing new code which can be incorporated back into the project.
 
@@ -53,7 +53,7 @@ Please, **do not** open new pull requests at random without creating an issue fi
 
 ### Your First Contribution
 
-Not sure where to begin contributing to The Agent?
+Not sure where to begin contributing to Abot?
 
 You can start by looking through the [list of open issues](https://github.com/appifyhub/agent-backend/issues).
 We will try to categorize the issues using labels/tags, so you'll be able to use labels/tags to filter.
@@ -78,7 +78,7 @@ Well… look, we get it. Software evolves and 💩 happens over time.
 Tech stacks change, popular libraries lose their appeal, and best practices change.
 Despite the best efforts of maintainers, legacy code and technical debt often accumulate – not by choice, but by necessity.
 
-In the case of The Agent, the project has traversed several phases:
+In the case of Abot, the project has traversed several phases:
 
 1. Firebase Functions + JavaScript, closed-source
 1. Firebase Functions + TypeScript, closed-source
