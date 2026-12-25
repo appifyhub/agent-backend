@@ -6,7 +6,7 @@ name = "pypi"
 [packages]
 fastapi = "~=0.168"
 gunicorn = "~=27.0"
-sqlalchemy = "~=2.1"
+sqlalchemy = { extras = ["asyncio"], version = "~=2.1" }
 psycopg2-binary = "~=2.9"
 alembic = "~=1.20"
 pydantic = "~=2.14"
