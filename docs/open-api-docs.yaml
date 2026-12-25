@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: Abot's REST API
   description: The user-facing parts of Abot's REST API service
-  version: 5.46.1
+  version: 5.47.0
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
