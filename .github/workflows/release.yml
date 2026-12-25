@@ -70,7 +70,7 @@ jobs:
       - name: Build Docker image
         run: |
           for attempt in 1 2 3; do
-            if docker build . --file Dockerfile --tag the-agent; then
+            if docker build . --file Dockerfile --tag abot-backend; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -86,10 +86,10 @@ jobs:
         run: |
           VERSION=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
           echo "Tagging images with version '$VERSION'..."
-          docker tag the-agent ghcr.io/$GITHUB_REPOSITORY:$VERSION
-          docker tag the-agent ghcr.io/$GITHUB_REPOSITORY:latest
-          docker tag the-agent appifyhub/the-agent:$VERSION
-          docker tag the-agent appifyhub/the-agent:latest
+          docker tag abot-backend ghcr.io/$GITHUB_REPOSITORY:$VERSION
+          docker tag abot-backend ghcr.io/$GITHUB_REPOSITORY:latest
+          docker tag abot-backend appifyhub/abot-backend:$VERSION
+          docker tag abot-backend appifyhub/abot-backend:latest
 
       - name: Publish Docker images to GitHub
         run: |
@@ -103,14 +103,14 @@ jobs:
         run: |
           VERSION=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
           echo "Publishing images with version '$VERSION'..."
-          docker push appifyhub/the-agent:$VERSION
-          docker push appifyhub/the-agent:latest
+          docker push appifyhub/abot-backend:$VERSION
+          docker push appifyhub/abot-backend:latest
           echo ::set-output name=the_agent_version::"$VERSION"
 
       - name: Publish to GitHub Releases
         id: publish_github_release
         env:
-          ARTIFACT: "the-agent"
+          ARTIFACT: "abot-backend"
           BUILD_QUALITY: "GA"
           VERSION: ${{ steps.docker_publish.outputs.the_agent_version }}
           GITHUB_SHA: ${{ env.GITHUB_SHA }}
