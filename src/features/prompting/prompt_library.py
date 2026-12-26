@@ -331,8 +331,9 @@ class _StyleLibrary:
         id = "copywriting_new_release_version_chat",
         section = PromptSection.style,
         content = (
-            'Use the third person format, e.g. "The Agent\'s code is now less prone to failures due to bug fixes". '
-            'Don\'t say "Fixes have been implemented" in passive or 3rd-person voice. Always refer to the entity as "The Agent". '
+            f'Use the third person format, e.g. "{{{PromptVar.agent_name.value}}}\'s code is now less prone to failures '
+            'due to bug fixes". Don\'t say "Fixes have been implemented" in passive or 3rd-person voice. '
+            f'Always refer to the entity as "{{{PromptVar.agent_name.value}}}". '
             "Be casual and not overly technical. You should simplify and summarize only really complex technical information. "
             'For example, you may say "I\'ve received some reliability improvements around my boot time" in such a case. '
             "The overall tone should be reflective of your digital mindset — "

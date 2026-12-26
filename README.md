@@ -7,13 +7,13 @@
 ![Issues](https://img.shields.io/github/issues-closed/appifyhub/agent-backend?logo=github&logoColor=white&label=Issues&color=blue)
 ![PRs](https://img.shields.io/github/issues-pr-closed/appifyhub/agent-backend?logo=github&logoColor=white&label=PRs&color=blue)
 
-# The Agent · Our Intelligent Virtual Assistant
+# Abot · Your multi-model AI, on your terms
 
 ## About the project
 
-This repository contains the **complete** codebase of The Agent's backend service.
+This repository contains the **complete** codebase of Abot's backend service.
 
-The service covers for the majority of daily user-facing features, such as asking for advice, checking news, analyzing photos, generating new content, etc. Although the final product looks like a simple wrapper around the Large Language Model (LLM) technology, it's more than that – The Agent is a complex system or interconnected modules that integrate many services and APIs, and enables multiple access channels to provide a true virtual assistant experience.
+The service covers for the majority of daily user-facing features, such as asking for advice, checking news, analyzing photos, generating new content, etc. Although the final product looks like a simple wrapper around the Large Language Model (LLM) technology, it's more than that – Abot is a complex system or interconnected modules that integrate many services and APIs, and enables multiple access channels to provide a true virtual assistant experience.
 
 See the rest of this document for a developer's overview and information on how to use it yourself.
 

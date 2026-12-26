@@ -34,7 +34,7 @@ class IntegrationsTest(TestCase):
         agent = resolve_agent_user(ChatConfigDB.ChatType.telegram)
         self.assertEqual(agent.telegram_username, config.telegram_bot_username)
         self.assertEqual(agent.telegram_user_id, config.telegram_bot_id)
-        self.assertEqual(agent.full_name, "The Agent")
+        self.assertEqual(agent.full_name, config.agent_bot_name)
 
     def test_resolve_agent_user_background(self):
         agent = resolve_agent_user(ChatConfigDB.ChatType.background)
@@ -44,7 +44,7 @@ class IntegrationsTest(TestCase):
 
     def test_resolve_agent_user_github(self):
         agent = resolve_agent_user(ChatConfigDB.ChatType.github)
-        self.assertEqual(agent.full_name, "The Agent")
+        self.assertEqual(agent.full_name, config.agent_bot_name)
         self.assertEqual(agent.telegram_username, config.telegram_bot_username)
         self.assertEqual(agent.telegram_user_id, config.telegram_bot_id)
 
@@ -53,7 +53,7 @@ class IntegrationsTest(TestCase):
         self.assertEqual(agent.whatsapp_user_id, config.whatsapp_phone_number_id)
         assert agent.whatsapp_phone_number is not None
         self.assertEqual(agent.whatsapp_phone_number.get_secret_value(), config.whatsapp_bot_phone_number)
-        self.assertEqual(agent.full_name, "The Agent")
+        self.assertEqual(agent.full_name, config.agent_bot_name)
 
     def test_resolve_default_split_messages(self):
         self.assertTrue(resolve_default_split_messages(ChatConfigDB.ChatType.telegram))

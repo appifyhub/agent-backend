@@ -19,6 +19,7 @@ from api.model.user_chat_config_payload import UserChatConfigPayload
 from api.model.user_chat_config_response import UserChatConfigResponse
 from api.model.user_settings_payload import UserSettingsPayload
 from api.model.user_settings_response import UserSettingsResponse
+from util.config import config
 
 
 def user_settings_payload(**overrides: Any) -> UserSettingsPayload:
@@ -267,7 +268,7 @@ def cli_token_claims(**overrides: Any) -> CliTokenClaims:
 def cli_jwt_claims(**overrides: Any) -> dict[str, Any]:
     claims = cli_token_claims()
     defaults = {
-        "iss": "The Agent",
+        "iss": config.agent_bot_name,
         "sub": claims.user_id,
         "scope": "cli",
         "cli_generation": claims.generation,
