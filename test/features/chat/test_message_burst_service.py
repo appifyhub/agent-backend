@@ -1,6 +1,8 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta
+from threading import Event
 from typing import cast
 from unittest import TestCase
 from unittest.mock import patch
@@ -11,11 +13,14 @@ from fakes.fake_telegram_bot_api import FakeTelegramBotAPI
 from fakes.fake_url_shortener import FakeUrlShortener
 from fakes.fake_whatsapp_bot_api import FakeWhatsAppBotAPI
 from langchain_core.messages import BaseMessage
+from sqlalchemy import event
 from stubs import domain, external
 from util.di_utils import di_for_tests
 
 from db.model.chat_config import ChatConfigDB
+from db.model.chat_message_burst import ChatMessageBurstDB
 from di.di import DI
+from features.chat import message_burst_service
 from features.chat.ingested_chat_message import IngestedChatMessage
 from features.chat.message_burst_service import MessageBurstService
 from features.external_tools.external_tool import ToolType
@@ -431,3 +436,138 @@ class MessageBurstServiceTest(TestCase):
             [message["text"] for message in self.telegram.get_sent_messages("123")],
             ["First reply", "Followup reply"],
         )
+
+    def test_stale_processing_lock_recovers_on_followup_message(self):
+        self.addCleanup(setattr, config, "chat_burst_quiet_period_s", config.chat_burst_quiet_period_s)
+        config.chat_burst_quiet_period_s = 0
+        first = self.service.record(self.ingested.message, is_addressed = True)
+        self.assertIsNotNone(self.di.chat_message_burst_repo.claim(first, stale_after_s = 60))
+        stuck_row = self.di.db.query(ChatMessageBurstDB).one()
+        stuck_row.processing_started_at = stuck_row.processing_started_at - timedelta(minutes = 10)
+        self.di.db.commit()
+
+        followup_message = self.di.chat_message_repo.save(domain.chat_message(
+            chat_id = self.ingested.chat.chat_id,
+            author_id = self.ingested.author.id,
+            message_id = "message-2",
+            ingestion_order = None,
+            sent_at = self.ingested.message.sent_at + timedelta(seconds = 1),
+            text = "Still there?",
+        ))
+        followup_scheduled = self.service.record(followup_message, is_addressed = True)
+        self.model.responses.append(external.ai_message(content = "Recovered reply"))
+
+        self.assertTrue(asyncio.run(self.service.process_after_quiet_period(followup_scheduled)))
+
+        self.assertEqual([message["text"] for message in self.telegram.get_sent_messages("123")], ["Recovered reply"])
+        self.assertEqual(self.di.db.query(ChatMessageBurstDB).count(), 0)
+
+    def test_cancellation_during_claim_releases_processing_lock(self):
+        self.addCleanup(setattr, config, "chat_burst_quiet_period_s", config.chat_burst_quiet_period_s)
+        config.chat_burst_quiet_period_s = 0
+        scheduled = self.service.record(self.ingested.message, is_addressed = True)
+        claim_committed = Event()
+        allow_claim_return = Event()
+        intercepted = False
+        engine = self.di.db.get_bind()
+
+        def on_commit(_connection):
+            nonlocal intercepted
+            if not intercepted:
+                intercepted = True
+                claim_committed.set()
+                allow_claim_return.wait(timeout = 5)
+
+        event.listen(engine, "commit", on_commit)
+        self.addCleanup(event.remove, engine, "commit", on_commit)
+
+        async def run_and_cancel_during_claim() -> None:
+            task = asyncio.create_task(self.service.process_after_quiet_period(scheduled))
+            self.assertTrue(await asyncio.to_thread(claim_committed.wait, 5))
+            task.cancel()
+            await asyncio.sleep(0)
+            allow_claim_return.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(run_and_cancel_during_claim())
+
+        self.assertEqual(self.di.db.query(ChatMessageBurstDB).count(), 0)
+
+    def test_repeated_cancellation_during_processing_shields_finalization(self):
+        self.addCleanup(setattr, config, "chat_burst_quiet_period_s", config.chat_burst_quiet_period_s)
+        config.chat_burst_quiet_period_s = 0
+        scheduled = self.service.record(self.ingested.message, is_addressed = True)
+        processing_started = Event()
+        release_model = Event()
+
+        def slow_response() -> BaseMessage:
+            processing_started.set()
+            release_model.wait(timeout = 5)
+            return external.ai_message(content = "Interrupted reply")
+
+        self.model.responses.append(slow_response)
+
+        executor = ThreadPoolExecutor(max_workers = 1)
+
+        async def run_and_double_cancel() -> None:
+            asyncio.get_running_loop().set_default_executor(executor)
+            try:
+                task = asyncio.create_task(self.service.process_after_quiet_period(scheduled))
+                while not processing_started.is_set():
+                    await asyncio.sleep(0.005)
+                task.cancel()
+                await asyncio.sleep(0)
+                task.cancel()
+                release_model.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            finally:
+                release_model.set()
+
+        try:
+            asyncio.run(run_and_double_cancel())
+        finally:
+            executor.shutdown(wait = True)
+
+        self.assertEqual(self.di.db.query(ChatMessageBurstDB).count(), 0)
+
+    def test_lease_heartbeat_renews_lock_during_long_processing(self):
+        self.addCleanup(setattr, config, "chat_burst_quiet_period_s", config.chat_burst_quiet_period_s)
+        self.addCleanup(
+            setattr,
+            message_burst_service,
+            "LEASE_HEARTBEAT_INTERVAL_S",
+            message_burst_service.LEASE_HEARTBEAT_INTERVAL_S,
+        )
+        config.chat_burst_quiet_period_s = 0
+        message_burst_service.LEASE_HEARTBEAT_INTERVAL_S = 0.02
+        scheduled = self.service.record(self.ingested.message, is_addressed = True)
+        processing_started = Event()
+        release_model = Event()
+
+        def slow_response() -> BaseMessage:
+            processing_started.set()
+            release_model.wait(timeout = 5)
+            return external.ai_message(content = "Long task reply")
+
+        self.model.responses.append(slow_response)
+
+        async def run_and_observe_heartbeat() -> bool:
+            task = asyncio.create_task(self.service.process_after_quiet_period(scheduled))
+            try:
+                while not processing_started.is_set():
+                    await asyncio.sleep(0.005)
+                with self.di.new_session() as db:
+                    row = db.query(ChatMessageBurstDB).one()
+                    initial_started_at = row.processing_started_at
+                self.assertIsNotNone(initial_started_at)
+                # wait for at least one heartbeat tick to refresh the lease timestamp
+                await asyncio.sleep(0.06)
+                release_model.set()
+                return await task
+            finally:
+                release_model.set()
+
+        self.assertTrue(asyncio.run(run_and_observe_heartbeat()))
+        self.assertEqual(self.di.db.query(ChatMessageBurstDB).count(), 0)

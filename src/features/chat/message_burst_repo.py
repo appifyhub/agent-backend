@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, case, delete, func, or_, select, update
@@ -27,6 +28,7 @@ class ChatMessageBurstRepository:
         if message.author_id is None or message.ingestion_order is None:
             raise InternalError("Stored burst messages require an author and ingestion order", UNEXPECTED_ERROR)
 
+        # use the DB clock so process_after stays consistent across replicas and timezones
         database_now = self._db.execute(select(func.now())).scalar_one().replace(tzinfo = None)
         process_after = database_now + timedelta(seconds = quiet_period_s)
         insert_statement = insert(ChatMessageBurstDB).values(
@@ -38,8 +40,10 @@ class ChatMessageBurstRepository:
             last_message_ingestion_order = message.ingestion_order,
             is_addressed = is_addressed,
             is_processing = False,
+            processing_started_at = None,
         )
         excluded = insert_statement.excluded
+        # keep the newest message metadata even if webhook deliveries arrive out of order
         last_message_is_newer = or_(
             excluded.last_message_sent_at > ChatMessageBurstDB.last_message_sent_at,
             and_(
@@ -47,6 +51,7 @@ class ChatMessageBurstRepository:
                 excluded.last_message_ingestion_order > ChatMessageBurstDB.last_message_ingestion_order,
             ),
         )
+        # upsert without touching is_processing/processing_started_at so retries cannot reset a stuck lock
         statement = insert_statement.on_conflict_do_update(
             index_elements = [ChatMessageBurstDB.chat_id, ChatMessageBurstDB.author_id],
             set_ = {
@@ -79,24 +84,29 @@ class ChatMessageBurstRepository:
             wait_seconds = quiet_period_s,
         )
 
-    def claim(
-        self,
-        scheduled: ScheduledChatMessageBurst,
-    ) -> ClaimedChatMessageBurst | None:
+    def claim(self, scheduled: ScheduledChatMessageBurst, stale_after_s: float) -> ClaimedChatMessageBurst | None:
         database_now = self._db.execute(select(func.now())).scalar_one().replace(tzinfo = None)
+        stale_before = database_now - timedelta(seconds = stale_after_s)
+        # claim only if quiet period elapsed, no newer message arrived, and lock is free or expired
         statement = update(ChatMessageBurstDB).where(
             ChatMessageBurstDB.chat_id == scheduled.chat_id,
             ChatMessageBurstDB.author_id == scheduled.author_id,
             ChatMessageBurstDB.message_count == scheduled.message_count,
             ChatMessageBurstDB.process_after <= database_now,
-            ChatMessageBurstDB.is_processing.is_(False),
+            or_(
+                ChatMessageBurstDB.is_processing.is_(False),
+                ChatMessageBurstDB.processing_started_at.is_(None),
+                ChatMessageBurstDB.processing_started_at < stale_before,
+            ),
         ).values(
             is_processing = True,
+            processing_started_at = database_now,
         ).returning(
             ChatMessageBurstDB.message_count,
             ChatMessageBurstDB.last_message_sent_at,
             ChatMessageBurstDB.last_message_ingestion_order,
             ChatMessageBurstDB.is_addressed,
+            ChatMessageBurstDB.processing_started_at,
         )
         row = self._db.execute(statement).one_or_none()
         self._db.commit()
@@ -109,19 +119,47 @@ class ChatMessageBurstRepository:
             last_message_sent_at = row.last_message_sent_at,
             last_message_ingestion_order = row.last_message_ingestion_order,
             is_addressed = row.is_addressed,
+            processing_started_at = row.processing_started_at,
         )
 
-    def finalize(
-        self,
-        claimed: ClaimedChatMessageBurst,
-    ) -> ScheduledChatMessageBurst | None:
+    def renew_processing_lease(self, claimed: ClaimedChatMessageBurst) -> ClaimedChatMessageBurst | None:
+        # refresh the lease timestamp only if this worker still owns the active lock
         database_now = self._db.execute(select(func.now())).scalar_one().replace(tzinfo = None)
+        renewed_at = self._db.execute(
+            update(ChatMessageBurstDB).where(
+                ChatMessageBurstDB.chat_id == claimed.chat_id,
+                ChatMessageBurstDB.author_id == claimed.author_id,
+                ChatMessageBurstDB.is_processing.is_(True),
+                ChatMessageBurstDB.processing_started_at == claimed.processing_started_at,
+            ).values(
+                processing_started_at = database_now,
+            ).returning(
+                ChatMessageBurstDB.processing_started_at,
+            ),
+        ).scalar_one_or_none()
+        self._db.commit()
+        if renewed_at is None:
+            return None
+        return replace(claimed, processing_started_at = renewed_at)
+
+    def finalize(self, claimed: ClaimedChatMessageBurst) -> ScheduledChatMessageBurst | None:
+        database_now = self._db.execute(select(func.now())).scalar_one().replace(tzinfo = None)
+        # fence all writes on our lease timestamp so a superseded worker cannot touch a newer claim
+        ownership_match = ChatMessageBurstDB.processing_started_at == claimed.processing_started_at
+        # delete the burst if no newer messages arrived while processing (or if cleanup already unlocked it)
         completed = self._db.execute(
             delete(ChatMessageBurstDB).where(
                 ChatMessageBurstDB.chat_id == claimed.chat_id,
                 ChatMessageBurstDB.author_id == claimed.author_id,
                 ChatMessageBurstDB.message_count == claimed.message_count,
-                ChatMessageBurstDB.is_processing.is_(True),
+                ChatMessageBurstDB.last_message_ingestion_order == claimed.last_message_ingestion_order,
+                or_(
+                    and_(
+                        ChatMessageBurstDB.is_processing.is_(True),
+                        ownership_match,
+                    ),
+                    ChatMessageBurstDB.is_processing.is_(False),
+                ),
             ).returning(ChatMessageBurstDB.message_count),
         ).one_or_none()
 
@@ -129,13 +167,16 @@ class ChatMessageBurstRepository:
             self._db.commit()
             return None
 
+        # newer messages arrived mid-processing; release the lock and reschedule the follow-up burst
         queued = self._db.execute(
             update(ChatMessageBurstDB).where(
                 ChatMessageBurstDB.chat_id == claimed.chat_id,
                 ChatMessageBurstDB.author_id == claimed.author_id,
                 ChatMessageBurstDB.is_processing.is_(True),
+                ownership_match,
             ).values(
                 is_processing = False,
+                processing_started_at = None,
             ).returning(
                 ChatMessageBurstDB.message_count,
                 ChatMessageBurstDB.process_after,
@@ -163,10 +204,22 @@ class ChatMessageBurstRepository:
         self._db.commit()
         return deleted_count
 
-    def reset_stuck_processing(self, stuck_before: datetime) -> int:
+    def reset_stuck_processing(self, stale_after_s: float) -> int:
+        database_now = self._db.execute(select(func.now())).scalar_one().replace(tzinfo = None)
+        cutoff = database_now - timedelta(seconds = stale_after_s)
+        # unlock rows whose lease expired or never recorded a start timestamp
         reset_count = self._db.query(ChatMessageBurstDB).filter(
             ChatMessageBurstDB.is_processing.is_(True),
-            ChatMessageBurstDB.process_after < stuck_before,
-        ).update({"is_processing": False}, synchronize_session = False)
+            or_(
+                ChatMessageBurstDB.processing_started_at.is_(None),
+                ChatMessageBurstDB.processing_started_at < cutoff,
+            ),
+        ).update(
+            {
+                "is_processing": False,
+                "processing_started_at": None,
+            },
+            synchronize_session = False,
+        )
         self._db.commit()
         return reset_count

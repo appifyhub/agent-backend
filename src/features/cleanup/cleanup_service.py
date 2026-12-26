@@ -41,8 +41,7 @@ class CleanupService:
         try:
             result.message_bursts_deleted = self.__di.chat_message_burst_repo.delete_older_than(message_cutoff)
             log.i(f"  Cleanup phase 1D: deleted {result.message_bursts_deleted} message bursts")
-            stuck_cutoff = datetime.now() - timedelta(minutes = 5)
-            result.stuck_bursts_reset = self.__di.chat_message_burst_repo.reset_stuck_processing(stuck_cutoff)
+            result.stuck_bursts_reset = self.__di.message_burst_service.reset_stuck_processing()
             if result.stuck_bursts_reset:
                 log.w(f"  Cleanup phase 1D: reset {result.stuck_bursts_reset} stuck burst(s) — check for upstream errors")
         except Exception as e:
