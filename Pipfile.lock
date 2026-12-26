@@ -1,7 +1,7 @@
 {
     "_meta": {
         "hash": {
-            "sha256": "289c3d3feeac2b4f002d78be4bc062033ec9ff9a43c71fada0005ab07a8d4a18"
+            "sha256": "b5810f4193f526241cddc8c28b3dee8206ffe4a57b045a61f797caeabf1525d9"
         },
         "pipfile-spec": 6,
         "requires": {
@@ -2889,7 +2889,7 @@
                 "sha256:a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427"
             ],
             "index": "pypi",
-            "markers": "python_version >= '2.7' and python_version != '3.0' and python_version != '3.1' and python_version != '3.2'",
+            "markers": "python_version >= '2.7' and python_version not in '3.0, 3.1, 3.2'",
             "version": "==2.9.0.post0"
         },
         "python-docx": {
@@ -2931,12 +2931,12 @@
         },
         "pyuploadcare": {
             "hashes": [
-                "sha256:961c09f03566fc6847544a578c39c4611791354057959022063f81b92041bbba",
-                "sha256:da77c73c7fd37a3cef100db4dbdae2644e17d7a0d9eb4b07fa343573dc99b8f1"
+                "sha256:11f54773c1ca222557fb317ceea495c06c22439a660d9370f2bcaaac566775bd",
+                "sha256:9b315d4a5838c259408debc5a712d99ce8d8e0d08d66c4afbf3c47007eb22fb6"
             ],
             "index": "pypi",
             "markers": "python_version >= '3.10' and python_version < '3.16'",
-            "version": "==7.1.0"
+            "version": "==8.0.0"
         },
         "pyyaml": {
             "hashes": [
@@ -3298,7 +3298,7 @@
                 "sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274",
                 "sha256:ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81"
             ],
-            "markers": "python_version >= '2.7' and python_version != '3.0' and python_version != '3.1' and python_version != '3.2'",
+            "markers": "python_version >= '2.7' and python_version not in '3.0, 3.1, 3.2'",
             "version": "==1.17.0"
         },
         "sniffio": {
