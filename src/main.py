@@ -90,8 +90,8 @@ app = FastAPI(
     docs_url = None,
     redoc_url = None,
     openapi_url = None,
-    title = "The Agent's API",
-    description = "This is the API service for The Agent.",
+    title = f"{config.agent_bot_name}'s API",
+    description = f"This is the API service for {config.agent_bot_name}.",
     debug = config.log_level in ["local", "trace", "debug"],
     lifespan = lifespan,
 )

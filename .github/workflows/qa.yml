@@ -72,7 +72,7 @@ jobs:
         if: github.event.pull_request.user.login != 'dependabot[bot]'
         run: |
           for attempt in 1 2 3; do
-            if docker build . --file Dockerfile --tag the-agent; then
+            if docker build . --file Dockerfile --tag abot-backend; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -92,10 +92,10 @@ jobs:
         run: |
           VERSION=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
           echo "Tagging images with version '$VERSION'..."
-          docker tag the-agent ghcr.io/$GITHUB_REPOSITORY:"$VERSION".pr_$PR_NUMBER
-          docker tag the-agent ghcr.io/$GITHUB_REPOSITORY:latest_pr
-          docker tag the-agent appifyhub/the-agent:"$VERSION".pr_$PR_NUMBER
-          docker tag the-agent appifyhub/the-agent:latest_pr
+          docker tag abot-backend ghcr.io/$GITHUB_REPOSITORY:"$VERSION".pr_$PR_NUMBER
+          docker tag abot-backend ghcr.io/$GITHUB_REPOSITORY:latest_pr
+          docker tag abot-backend appifyhub/abot-backend:"$VERSION".pr_$PR_NUMBER
+          docker tag abot-backend appifyhub/abot-backend:latest_pr
 
       - name: Publish Docker images to GitHub
         if: github.event.pull_request.user.login != 'dependabot[bot]'
@@ -115,8 +115,8 @@ jobs:
         run: |
           VERSION=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
           echo "Publishing images with version '$VERSION'..."
-          docker push appifyhub/the-agent:"$VERSION".pr_$PR_NUMBER
-          docker push appifyhub/the-agent:latest_pr
+          docker push appifyhub/abot-backend:"$VERSION".pr_$PR_NUMBER
+          docker push appifyhub/abot-backend:latest_pr
           echo ::set-output name=the_agent_version::"$VERSION"
 
       - name: Comment build information
@@ -129,7 +129,7 @@ jobs:
           GITHUB_SERVER_URL: ${{ env.GITHUB_SERVER_URL }}
           PR_NUMBER: ${{ github.event.number }}
           VERSION: ${{ steps.docker_publish.outputs.the_agent_version }}
-          DOCKER_IMG: "docker pull appifyhub/the-agent"
+          DOCKER_IMG: "docker pull appifyhub/abot-backend"
         run: |
           NL=$'\n'
           CODE='```'
@@ -144,7 +144,7 @@ jobs:
         if: github.event.pull_request.user.login != 'dependabot[bot]'
         id: publish_github_release
         env:
-          ARTIFACT: "the-agent"
+          ARTIFACT: "abot-backend"
           BUILD_QUALITY: "PR"
           VERSION: ${{ steps.docker_publish.outputs.the_agent_version }}
           GITHUB_SHA: ${{ env.GITHUB_SHA }}
