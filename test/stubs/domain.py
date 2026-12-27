@@ -283,6 +283,7 @@ def claimed_chat_message_burst(**overrides: Any) -> ClaimedChatMessageBurst:
         "last_message_sent_at": datetime(2026, 1, 15, 12, 0, 0),
         "last_message_ingestion_order": 3,
         "is_addressed": True,
+        "processing_started_at": datetime(2026, 1, 15, 12, 0, 2),
     }
     return ClaimedChatMessageBurst(**(defaults | overrides))
 

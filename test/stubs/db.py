@@ -144,6 +144,7 @@ def chat_message_burst_db(**overrides: Any) -> ChatMessageBurstDB:
         "last_message_ingestion_order": 3,
         "is_addressed": True,
         "is_processing": False,
+        "processing_started_at": None,
     }
     return ChatMessageBurstDB(**(defaults | overrides))
 

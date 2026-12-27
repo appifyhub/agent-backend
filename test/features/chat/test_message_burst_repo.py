@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import stubs
@@ -43,10 +44,10 @@ class ChatMessageBurstRepositoryTest(unittest.TestCase):
             quiet_period_s = 0,
         )
 
-        first_claim = self.repo.claim(first_scheduled)
+        first_claim = self.repo.claim(first_scheduled, stale_after_s = 60)
 
         self.assertIsNotNone(first_claim)
-        self.assertIsNone(self.repo.claim(first_scheduled))
+        self.assertIsNone(self.repo.claim(first_scheduled, stale_after_s = 60))
 
         second_message = self.message_repo.save(
             stubs.domain.chat_message(
@@ -67,12 +68,35 @@ class ChatMessageBurstRepositoryTest(unittest.TestCase):
         next_scheduled = self.repo.finalize(first_claim)
 
         self.assertEqual(next_scheduled, second_scheduled)
-        second_claim = self.repo.claim(second_scheduled)
+        second_claim = self.repo.claim(second_scheduled, stale_after_s = 60)
         self.assertIsNotNone(second_claim)
         self.assertTrue(second_claim.is_addressed)
         self.assertEqual(second_claim.last_message_ingestion_order, second_message.ingestion_order)
 
-        completed = self.repo.finalize(second_claim)
+        # verify an unaddressed arrival during an addressed claim starts fresh without inheriting is_addressed
+        third_message = self.message_repo.save(
+            message = stubs.domain.chat_message(
+                chat_id = chat.chat_id,
+                message_id = "message3",
+                ingestion_order = 3,
+                author_id = author.id,
+                sent_at = first_message.sent_at,
+                text = "Third",
+            ),
+        )
+        third_scheduled = self.repo.record_message(
+            message = third_message,
+            is_addressed = False,
+            quiet_period_s = 0,
+        )
+
+        self.assertEqual(self.repo.finalize(second_claim), third_scheduled)
+        third_claim = self.repo.claim(third_scheduled, stale_after_s = 60)
+        self.assertIsNotNone(third_claim)
+        self.assertFalse(third_claim.is_addressed)
+        self.assertEqual(third_claim.last_message_ingestion_order, third_message.ingestion_order)
+
+        completed = self.repo.finalize(third_claim)
 
         self.assertIsNone(completed)
         self.assertEqual(self.di.db.query(ChatMessageBurstDB).count(), 0)
@@ -115,7 +139,7 @@ class ChatMessageBurstRepositoryTest(unittest.TestCase):
             message_id = "first",
         ))
         scheduled = self.repo.record_message(first, is_addressed = False, quiet_period_s = 0)
-        claim = self.repo.claim(scheduled)
+        claim = self.repo.claim(scheduled, stale_after_s = 60)
         second = self.message_repo.save(stubs.domain.chat_message(
             chat_id = chat.chat_id,
             author_id = author.id,
@@ -130,7 +154,7 @@ class ChatMessageBurstRepositoryTest(unittest.TestCase):
         self.assertEqual(waiting.message_count, 2)
         self.assertGreater(waiting.wait_seconds, 0)
         self.assertLessEqual(waiting.wait_seconds, 60)
-        self.assertIsNone(self.repo.claim(waiting))
+        self.assertIsNone(self.repo.claim(waiting, stale_after_s = 60))
 
     def test_new_message_count_supersedes_old_schedule_before_claim(self):
         chat = self.di.chat_config_repo.save(
@@ -167,8 +191,8 @@ class ChatMessageBurstRepositoryTest(unittest.TestCase):
             quiet_period_s = 0,
         )
 
-        self.assertIsNone(self.repo.claim(first_scheduled))
-        claim = self.repo.claim(second_scheduled)
+        self.assertIsNone(self.repo.claim(first_scheduled, stale_after_s = 60))
+        claim = self.repo.claim(second_scheduled, stale_after_s = 60)
         self.assertIsNotNone(claim)
         self.assertTrue(claim.is_addressed)
 
@@ -177,11 +201,14 @@ class ChatMessageBurstRepositoryTest(unittest.TestCase):
         author = self.di.user_repo.save(stubs.domain.user())
         message = self.message_repo.save(stubs.domain.chat_message(chat_id = chat.chat_id, author_id = author.id))
         scheduled = self.repo.record_message(message, is_addressed = True, quiet_period_s = 0)
-        self.repo.claim(scheduled)
+        claimed = self.repo.claim(scheduled, stale_after_s = 60)
+        self.assertIsNotNone(claimed)
         stuck_row = self.di.db.query(ChatMessageBurstDB).one()
         self.assertTrue(stuck_row.is_processing)
+        stuck_row.processing_started_at = claimed.processing_started_at - timedelta(minutes = 2)
+        self.di.db.commit()
 
-        reset = self.repo.reset_stuck_processing(stuck_before = datetime.now() + timedelta(minutes = 1))
+        reset = self.repo.reset_stuck_processing(stale_after_s = 60)
 
         self.assertEqual(reset, 1)
         self.assertFalse(self.di.db.query(ChatMessageBurstDB).one().is_processing)
@@ -191,11 +218,174 @@ class ChatMessageBurstRepositoryTest(unittest.TestCase):
         author = self.di.user_repo.save(stubs.domain.user())
         message = self.message_repo.save(stubs.domain.chat_message(chat_id = chat.chat_id, author_id = author.id))
         scheduled = self.repo.record_message(message, is_addressed = True, quiet_period_s = 0)
-        self.repo.claim(scheduled)
-        self.di.db.query(ChatMessageBurstDB).update({"process_after": datetime.now() + timedelta(minutes = 5)})
-        self.di.db.commit()
+        claimed = self.repo.claim(scheduled, stale_after_s = 60)
+        self.assertIsNotNone(claimed)
 
-        reset = self.repo.reset_stuck_processing(stuck_before = datetime.now())
-
+        reset = self.repo.reset_stuck_processing(stale_after_s = 60)
         self.assertEqual(reset, 0)
         self.assertTrue(self.di.db.query(ChatMessageBurstDB).one().is_processing)
+
+    def test_reset_stuck_processing_resets_stuck_burst_after_retry_updates_process_after(self):
+        chat = self.di.chat_config_repo.save(stubs.domain.chat_config(chat_id = None))
+        author = self.di.user_repo.save(stubs.domain.user())
+        first = self.message_repo.save(stubs.domain.chat_message(
+            chat_id = chat.chat_id,
+            author_id = author.id,
+            message_id = "first",
+            ingestion_order = 1,
+        ))
+        retry = self.message_repo.save(stubs.domain.chat_message(
+            chat_id = chat.chat_id,
+            author_id = author.id,
+            message_id = "retry",
+            ingestion_order = 2,
+        ))
+        scheduled = self.repo.record_message(first, is_addressed = True, quiet_period_s = 0)
+        self.assertIsNotNone(self.repo.claim(scheduled, stale_after_s = 60))
+        stuck_row = self.di.db.query(ChatMessageBurstDB).one()
+        started_at = stuck_row.processing_started_at
+        stuck_row.processing_started_at = started_at - timedelta(minutes = 10)
+        self.di.db.commit()
+
+        self.repo.record_message(retry, is_addressed = True, quiet_period_s = 1)
+        reset = self.repo.reset_stuck_processing(stale_after_s = 60)
+
+        self.assertEqual(reset, 1)
+        self.assertFalse(self.di.db.query(ChatMessageBurstDB).one().is_processing)
+
+    def test_claim_reclaims_stale_processing_lock_and_fences_superseded_finalize(self):
+        chat = self.di.chat_config_repo.save(stubs.domain.chat_config(chat_id = None))
+        author = self.di.user_repo.save(stubs.domain.user())
+        first = self.message_repo.save(stubs.domain.chat_message(
+            chat_id = chat.chat_id,
+            author_id = author.id,
+            message_id = "first",
+            ingestion_order = 1,
+        ))
+        second = self.message_repo.save(stubs.domain.chat_message(
+            chat_id = chat.chat_id,
+            author_id = author.id,
+            message_id = "second",
+            ingestion_order = 2,
+        ))
+        third = self.message_repo.save(stubs.domain.chat_message(
+            chat_id = chat.chat_id,
+            author_id = author.id,
+            message_id = "third",
+            ingestion_order = 3,
+        ))
+        first_scheduled = self.repo.record_message(first, is_addressed = True, quiet_period_s = 0)
+        first_claim = self.repo.claim(first_scheduled, stale_after_s = 60)
+        self.assertIsNotNone(first_claim)
+        stale_started_at = first_claim.processing_started_at - timedelta(minutes = 10)
+        first_claim = replace(first_claim, processing_started_at = stale_started_at)
+        stuck_row = self.di.db.query(ChatMessageBurstDB).one()
+        stuck_row.processing_started_at = stale_started_at
+        self.di.db.commit()
+
+        second_scheduled = self.repo.record_message(second, is_addressed = True, quiet_period_s = 0)
+        second_claim = self.repo.claim(second_scheduled, stale_after_s = 60)
+
+        self.assertIsNotNone(second_claim)
+        self.assertEqual(second_claim.message_count, 2)
+
+        third_scheduled = self.repo.record_message(third, is_addressed = True, quiet_period_s = 0)
+        self.assertIsNone(self.repo.finalize(first_claim))
+        self.assertTrue(self.di.db.query(ChatMessageBurstDB).one().is_processing)
+        self.assertEqual(self.repo.finalize(second_claim), third_scheduled)
+
+    def test_finalize_deletes_long_running_burst_after_cleanup_reset_when_no_newer_message_arrived(self):
+        chat = self.di.chat_config_repo.save(stubs.domain.chat_config(chat_id = None))
+        author = self.di.user_repo.save(stubs.domain.user())
+        first = self.message_repo.save(stubs.domain.chat_message(
+            chat_id = chat.chat_id,
+            author_id = author.id,
+            message_id = "first",
+            ingestion_order = 1,
+        ))
+        scheduled = self.repo.record_message(first, is_addressed = True, quiet_period_s = 0)
+        claimed = self.repo.claim(scheduled, stale_after_s = 60)
+        self.assertIsNotNone(claimed)
+        row = self.di.db.query(ChatMessageBurstDB).one()
+        row.processing_started_at = claimed.processing_started_at - timedelta(minutes = 2)
+        self.di.db.commit()
+        self.assertEqual(self.repo.reset_stuck_processing(stale_after_s = 60), 1)
+
+        self.assertIsNone(self.repo.finalize(claimed))
+        self.assertEqual(self.di.db.query(ChatMessageBurstDB).count(), 0)
+
+    def test_renew_processing_lease_refreshes_owned_lock_and_rejects_superseded_token(self):
+        chat = self.di.chat_config_repo.save(stubs.domain.chat_config(chat_id = None))
+        author = self.di.user_repo.save(stubs.domain.user())
+        first = self.message_repo.save(stubs.domain.chat_message(
+            chat_id = chat.chat_id,
+            author_id = author.id,
+            message_id = "first",
+            ingestion_order = 1,
+        ))
+        scheduled = self.repo.record_message(first, is_addressed = True, quiet_period_s = 0)
+        claimed = self.repo.claim(scheduled, stale_after_s = 60)
+        self.assertIsNotNone(claimed)
+
+        older_started_at = claimed.processing_started_at - timedelta(seconds = 50)
+        row = self.di.db.query(ChatMessageBurstDB).one()
+        row.processing_started_at = older_started_at
+        self.di.db.commit()
+        stale_token = replace(claimed, processing_started_at = older_started_at)
+
+        renewed = self.repo.renew_processing_lease(stale_token)
+        self.assertIsNotNone(renewed)
+        self.assertGreater(renewed.processing_started_at, older_started_at)
+        self.assertIsNone(self.repo.renew_processing_lease(stale_token))
+        self.assertIsNone(self.repo.finalize(renewed))
+        self.assertEqual(self.di.db.query(ChatMessageBurstDB).count(), 0)
+
+    def test_claim_and_finalize_serialize_across_authors_in_same_chat(self):
+        group_chat = self.di.chat_config_repo.save(stubs.domain.chat_config(chat_id = None, is_private = False))
+        other_chat = self.di.chat_config_repo.save(stubs.domain.chat_config(chat_id = None, external_id = "other"))
+        first_author = self.di.user_repo.save(stubs.domain.user())
+        second_author = self.di.user_repo.save(user = stubs.domain.user(
+            id = None,
+            telegram_user_id = 987654321,
+            telegram_username = "alice",
+            telegram_chat_id = "987654321",
+            whatsapp_user_id = "whatsapp-alice",
+            connect_key = "ALIC-REPO-2026",
+        ))
+        first_message = self.message_repo.save(message = stubs.domain.chat_message(
+            chat_id = group_chat.chat_id,
+            author_id = first_author.id,
+            message_id = "m1",
+        ))
+        second_message = self.message_repo.save(message = stubs.domain.chat_message(
+            chat_id = group_chat.chat_id,
+            author_id = second_author.id,
+            message_id = "m2",
+            ingestion_order = 2,
+        ))
+        other_chat_message = self.message_repo.save(message = stubs.domain.chat_message(
+            chat_id = other_chat.chat_id,
+            author_id = second_author.id,
+            message_id = "m3",
+            ingestion_order = 3,
+        ))
+        first_scheduled = self.repo.record_message(first_message, is_addressed = True, quiet_period_s = 0)
+        second_scheduled = self.repo.record_message(second_message, is_addressed = True, quiet_period_s = 0)
+        other_chat_scheduled = self.repo.record_message(other_chat_message, is_addressed = True, quiet_period_s = 0)
+
+        # block same-chat authors while allowing unrelated chats to proceed
+        first_claim = self.repo.claim(first_scheduled, stale_after_s = 60)
+        self.assertIsNotNone(first_claim)
+        self.assertIsNone(self.repo.claim(second_scheduled, stale_after_s = 60))
+        other_chat_claim = self.repo.claim(other_chat_scheduled, stale_after_s = 60)
+        self.assertIsNotNone(other_chat_claim)
+        self.assertIsNone(self.repo.finalize(other_chat_claim))
+
+        # hand off to the waiting author once the active burst finalizes
+        handoff = self.repo.finalize(first_claim)
+        self.assertEqual(handoff, second_scheduled)
+        second_claim = self.repo.claim(handoff, stale_after_s = 60)
+        self.assertIsNotNone(second_claim)
+        self.assertEqual(second_claim.author_id, second_author.id)
+        self.assertIsNone(self.repo.finalize(second_claim))
+        self.assertEqual(self.di.db.query(ChatMessageBurstDB).count(), 0)

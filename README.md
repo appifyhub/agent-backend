@@ -1,4 +1,4 @@
-![License](https://img.shields.io/github/license/appifyhub/agent-backend?logo=github&logoColor=white&label=License&color=FA3080)
+[![License](https://img.shields.io/badge/License-OANAT--1.0-FA3080?logo=github&logoColor=white)](https://github.com/appifyhub/oanat-license)
 ![Date](https://img.shields.io/github/release-date/appifyhub/agent-backend?display_date=published_at&logo=docker&logoColor=white&label=Released&color=FA3080)
 ![Release](https://img.shields.io/github/v/release/appifyhub/agent-backend?sort=semver&display_name=release&logo=github&logoColor=white&label=Latest&color=FA3080)  
 ![Code](https://img.shields.io/github/repo-size/appifyhub/agent-backend?logo=github&logoColor=white&label=Sources&color=FAFA20)
