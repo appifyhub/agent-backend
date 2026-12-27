@@ -12,7 +12,7 @@ from fakes.fake_chat_model import FakeChatModel
 from fakes.fake_telegram_bot_api import FakeTelegramBotAPI
 from fakes.fake_url_shortener import FakeUrlShortener
 from fakes.fake_whatsapp_bot_api import FakeWhatsAppBotAPI
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from sqlalchemy import event
 from stubs import domain, external
 from util.di_utils import di_for_tests
@@ -436,6 +436,10 @@ class MessageBurstServiceTest(TestCase):
             [message["text"] for message in self.telegram.get_sent_messages("123")],
             ["First reply", "Followup reply"],
         )
+        self.assertIsInstance(self.model.prompts[1][-2], AIMessage)
+        self.assertEqual(self.model.prompts[1][-2].content, "First reply")
+        self.assertIsInstance(self.model.prompts[1][-1], HumanMessage)
+        self.assertIn("One more question", str(self.model.prompts[1][-1].content))
 
     def test_stale_processing_lock_recovers_on_followup_message(self):
         self.addCleanup(setattr, config, "chat_burst_quiet_period_s", config.chat_burst_quiet_period_s)

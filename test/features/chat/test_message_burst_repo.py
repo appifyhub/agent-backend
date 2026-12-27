@@ -73,7 +73,30 @@ class ChatMessageBurstRepositoryTest(unittest.TestCase):
         self.assertTrue(second_claim.is_addressed)
         self.assertEqual(second_claim.last_message_ingestion_order, second_message.ingestion_order)
 
-        completed = self.repo.finalize(second_claim)
+        # verify an unaddressed arrival during an addressed claim starts fresh without inheriting is_addressed
+        third_message = self.message_repo.save(
+            message = stubs.domain.chat_message(
+                chat_id = chat.chat_id,
+                message_id = "message3",
+                ingestion_order = 3,
+                author_id = author.id,
+                sent_at = first_message.sent_at,
+                text = "Third",
+            ),
+        )
+        third_scheduled = self.repo.record_message(
+            message = third_message,
+            is_addressed = False,
+            quiet_period_s = 0,
+        )
+
+        self.assertEqual(self.repo.finalize(second_claim), third_scheduled)
+        third_claim = self.repo.claim(third_scheduled, stale_after_s = 60)
+        self.assertIsNotNone(third_claim)
+        self.assertFalse(third_claim.is_addressed)
+        self.assertEqual(third_claim.last_message_ingestion_order, third_message.ingestion_order)
+
+        completed = self.repo.finalize(third_claim)
 
         self.assertIsNone(completed)
         self.assertEqual(self.di.db.query(ChatMessageBurstDB).count(), 0)
@@ -315,4 +338,54 @@ class ChatMessageBurstRepositoryTest(unittest.TestCase):
         self.assertGreater(renewed.processing_started_at, older_started_at)
         self.assertIsNone(self.repo.renew_processing_lease(stale_token))
         self.assertIsNone(self.repo.finalize(renewed))
+        self.assertEqual(self.di.db.query(ChatMessageBurstDB).count(), 0)
+
+    def test_claim_and_finalize_serialize_across_authors_in_same_chat(self):
+        group_chat = self.di.chat_config_repo.save(stubs.domain.chat_config(chat_id = None, is_private = False))
+        other_chat = self.di.chat_config_repo.save(stubs.domain.chat_config(chat_id = None, external_id = "other"))
+        first_author = self.di.user_repo.save(stubs.domain.user())
+        second_author = self.di.user_repo.save(user = stubs.domain.user(
+            id = None,
+            telegram_user_id = 987654321,
+            telegram_username = "alice",
+            telegram_chat_id = "987654321",
+            whatsapp_user_id = "whatsapp-alice",
+            connect_key = "ALIC-REPO-2026",
+        ))
+        first_message = self.message_repo.save(message = stubs.domain.chat_message(
+            chat_id = group_chat.chat_id,
+            author_id = first_author.id,
+            message_id = "m1",
+        ))
+        second_message = self.message_repo.save(message = stubs.domain.chat_message(
+            chat_id = group_chat.chat_id,
+            author_id = second_author.id,
+            message_id = "m2",
+            ingestion_order = 2,
+        ))
+        other_chat_message = self.message_repo.save(message = stubs.domain.chat_message(
+            chat_id = other_chat.chat_id,
+            author_id = second_author.id,
+            message_id = "m3",
+            ingestion_order = 3,
+        ))
+        first_scheduled = self.repo.record_message(first_message, is_addressed = True, quiet_period_s = 0)
+        second_scheduled = self.repo.record_message(second_message, is_addressed = True, quiet_period_s = 0)
+        other_chat_scheduled = self.repo.record_message(other_chat_message, is_addressed = True, quiet_period_s = 0)
+
+        # block same-chat authors while allowing unrelated chats to proceed
+        first_claim = self.repo.claim(first_scheduled, stale_after_s = 60)
+        self.assertIsNotNone(first_claim)
+        self.assertIsNone(self.repo.claim(second_scheduled, stale_after_s = 60))
+        other_chat_claim = self.repo.claim(other_chat_scheduled, stale_after_s = 60)
+        self.assertIsNotNone(other_chat_claim)
+        self.assertIsNone(self.repo.finalize(other_chat_claim))
+
+        # hand off to the waiting author once the active burst finalizes
+        handoff = self.repo.finalize(first_claim)
+        self.assertEqual(handoff, second_scheduled)
+        second_claim = self.repo.claim(handoff, stale_after_s = 60)
+        self.assertIsNotNone(second_claim)
+        self.assertEqual(second_claim.author_id, second_author.id)
+        self.assertIsNone(self.repo.finalize(second_claim))
         self.assertEqual(self.di.db.query(ChatMessageBurstDB).count(), 0)

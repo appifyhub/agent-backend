@@ -2,6 +2,7 @@ import random
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, TypeVar
+from uuid import UUID
 
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -73,13 +74,31 @@ class ChatAgent:
         self.__di = di
 
         # load the chat history
-        past_messages = di.chat_message_repo.get_latest_by_chat(
+        history_limit = di.context.membership.max_chat_history_depth
+        chronological_messages = di.chat_message_repo.get_latest_by_chat(
             chat_id = di.context.origin.chat_id,
-            limit = di.context.membership.max_chat_history_depth,
+            limit = history_limit,
             cutoff_sent_at = cutoff_sent_at,
             cutoff_ingestion_order = cutoff_ingestion_order,
-        )
-        langchain_messages = [self.__map_to_langchain(di, message, di.context.origin.chat_type) for message in past_messages][::-1]  # ruff: ignore[line-too-long]
+        )[::-1]
+        # include agent replies persisted after this burst's cutoff while an earlier turn finished
+        agent_user = resolve_agent_user(di.context.origin.chat_type)
+        if agent_user.id is not None and history_limit > 1:
+            late_agent_messages = di.chat_message_repo.get_after_cutoff(
+                chat_id = di.context.origin.chat_id,
+                cutoff_sent_at = cutoff_sent_at,
+                cutoff_ingestion_order = cutoff_ingestion_order,
+                author_id = agent_user.id,
+                limit = history_limit - 1,
+            )[::-1]
+            if late_agent_messages:
+                chronological_messages = self.__merge_late_agent_messages(
+                    within_cutoff = chronological_messages,
+                    late_agent_messages = late_agent_messages,
+                    initiator_id = di.context.initiator.id,
+                    agent_id = agent_user.id,
+                )[-history_limit:]
+        langchain_messages = [self.__map_to_langchain(di, message, di.context.origin.chat_type) for message in chronological_messages]  # ruff: ignore[line-too-long]
         system_prompt = prompt_resolvers.chat(
             initiator = di.context.initiator,
             origin = di.context.origin,
@@ -88,6 +107,29 @@ class ChatAgent:
         )
         self.__messages = [SystemMessage(system_prompt)]
         self.__messages.extend(langchain_messages)
+
+    @staticmethod
+    def __merge_late_agent_messages(
+        within_cutoff: list[ChatMessage],
+        late_agent_messages: list[ChatMessage],
+        initiator_id: UUID | None,
+        agent_id: UUID,
+    ) -> list[ChatMessage]:
+        if not within_cutoff:
+            return late_agent_messages
+        # locate the trailing contiguous slice of messages from this burst's author
+        burst_start = len(within_cutoff)
+        while burst_start > 0 and within_cutoff[burst_start - 1].author_id == initiator_id:
+            burst_start -= 1
+        if burst_start == len(within_cutoff):
+            burst_start = len(within_cutoff) - 1
+        # if all recent human turns share one author, place the agent reply right before the final trigger turn
+        after_previous_agent = burst_start
+        while after_previous_agent > 0 and within_cutoff[after_previous_agent - 1].author_id != agent_id:
+            after_previous_agent -= 1
+        if burst_start == after_previous_agent and len(within_cutoff) - after_previous_agent > 1:
+            burst_start = len(within_cutoff) - 1
+        return [*within_cutoff[:burst_start], *late_agent_messages, *within_cutoff[burst_start:]]
 
     @staticmethod
     def __map_to_langchain(di: DI, message: ChatMessage, chat_type: ChatConfigDB.ChatType) -> HumanMessage | AIMessage:
