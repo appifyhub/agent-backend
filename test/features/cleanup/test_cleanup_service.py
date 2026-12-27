@@ -135,9 +135,46 @@ class CleanupServiceTest(TestCase):
             chat_id = self.di.context.origin.chat_id,
         ))
         scheduled = self.di.chat_message_burst_repo.record_message(message, is_addressed = True, quiet_period_s = 0)
-        self.di.chat_message_burst_repo.claim(scheduled)
-        self.di.db.query(ChatMessageBurstDB).update({"process_after": datetime.now() - timedelta(minutes = 10)})
+        self.di.chat_message_burst_repo.claim(scheduled, stale_after_s = 60)
+        stuck_row = self.di.db.query(ChatMessageBurstDB).one()
+        stuck_row.processing_started_at = stuck_row.processing_started_at - timedelta(minutes = 10)
         self.di.db.commit()
+
+        result = self.service.run()
+
+        self.assertEqual(result.stuck_bursts_reset, 1)
+        self.assertFalse(self.di.db.query(ChatMessageBurstDB).one().is_processing)
+
+    def test_run_preserves_recently_claimed_burst(self):
+        message = self.di.chat_message_repo.save(stubs.domain.chat_message(
+            chat_id = self.di.context.origin.chat_id,
+        ))
+        scheduled = self.di.chat_message_burst_repo.record_message(message, is_addressed = True, quiet_period_s = 0)
+        self.di.chat_message_burst_repo.claim(scheduled, stale_after_s = 60)
+
+        result = self.service.run()
+
+        self.assertEqual(result.stuck_bursts_reset, 0)
+        self.assertTrue(self.di.db.query(ChatMessageBurstDB).one().is_processing)
+
+    def test_run_resets_stuck_burst_even_after_user_retries(self):
+        first_message = self.di.chat_message_repo.save(stubs.domain.chat_message(
+            chat_id = self.di.context.origin.chat_id,
+            message_id = "first",
+            ingestion_order = 1,
+        ))
+        scheduled = self.di.chat_message_burst_repo.record_message(first_message, is_addressed = True, quiet_period_s = 0)
+        self.di.chat_message_burst_repo.claim(scheduled, stale_after_s = 60)
+        stuck_row = self.di.db.query(ChatMessageBurstDB).one()
+        stuck_row.processing_started_at = stuck_row.processing_started_at - timedelta(minutes = 10)
+        self.di.db.commit()
+
+        retry_message = self.di.chat_message_repo.save(stubs.domain.chat_message(
+            chat_id = self.di.context.origin.chat_id,
+            message_id = "retry",
+            ingestion_order = 2,
+        ))
+        self.di.chat_message_burst_repo.record_message(retry_message, is_addressed = True, quiet_period_s = 60)
 
         result = self.service.run()
 

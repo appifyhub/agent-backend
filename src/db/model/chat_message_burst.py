@@ -15,6 +15,7 @@ class ChatMessageBurstDB(BaseModel):
     last_message_ingestion_order = Column(BigInteger, nullable = False)
     is_addressed = Column(Boolean, nullable = False)
     is_processing = Column(Boolean, nullable = False)
+    processing_started_at = Column(DateTime, nullable = True)
 
     __table_args__ = (
         PrimaryKeyConstraint(chat_id, author_id, name = "pk_chat_message_burst"),

@@ -66,6 +66,34 @@ class ChatMessageRepository:
         ).offset(skip).limit(limit).all()
         return [domain(db_model) for db_model in db_models if db_model is not None]
 
+    def get_after_cutoff(
+        self,
+        chat_id: UUID,
+        cutoff_sent_at: datetime,
+        cutoff_ingestion_order: int,
+        author_id: UUID | None = None,
+        limit: int = 100,
+    ) -> list[ChatMessage]:
+        # match non-temporary messages strictly newer than the burst cutoff, breaking timestamp ties by ingestion order
+        query = self._db.query(ChatMessageDB).filter(
+            ChatMessageDB.chat_id == chat_id,
+            ChatMessageDB.is_temporary.is_(False),
+            or_(
+                ChatMessageDB.sent_at > cutoff_sent_at,
+                and_(
+                    ChatMessageDB.sent_at == cutoff_sent_at,
+                    ChatMessageDB.ingestion_order > cutoff_ingestion_order,
+                ),
+            ),
+        )
+        if author_id is not None:
+            query = query.filter(ChatMessageDB.author_id == author_id)
+        db_models = query.order_by(
+            desc(ChatMessageDB.sent_at),
+            desc(ChatMessageDB.ingestion_order),
+        ).limit(limit).all()
+        return [domain(db_model) for db_model in db_models if db_model is not None]
+
     def get_by_ingestion_order(
         self,
         chat_id: UUID,

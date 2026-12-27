@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "abot-backend"
-version = "5.47.1"
+version = "5.47.2"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

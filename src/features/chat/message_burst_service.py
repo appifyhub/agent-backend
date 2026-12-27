@@ -27,6 +27,8 @@ from util.error_codes import INSUFFICIENT_CREDITS, UNSUPPORTED_CHAT_TYPE
 from util.errors import ConfigurationError, ServiceError, ValidationError
 from util.functions import parse_ai_message_content, silent
 
+STALE_PROCESSING_TIMEOUT_S = 60.0
+LEASE_HEARTBEAT_INTERVAL_S = STALE_PROCESSING_TIMEOUT_S / 3
 _COMMAND_HISTORY_PAGE_SIZE = 10
 _COMMAND_RESPONSE_COOLDOWNS = (
     timedelta(days = 1),
@@ -68,6 +70,9 @@ class MessageBurstService:
             is_addressed = is_addressed,
             quiet_period_s = config.chat_burst_quiet_period_s,
         )
+
+    def reset_stuck_processing(self) -> int:
+        return self.__di.chat_message_burst_repo.reset_stuck_processing(stale_after_s = STALE_PROCESSING_TIMEOUT_S)
 
     def load_claimed_message(
         self,
@@ -253,23 +258,61 @@ class MessageBurstService:
         )
         log.i(f"Reacted to message {resolved_domain_data.message.message_id} with {reaction}")
 
-    async def process_after_quiet_period(
-        self,
-        scheduled: ScheduledChatMessageBurst,
-    ) -> bool:
+    async def process_after_quiet_period(self, scheduled: ScheduledChatMessageBurst) -> bool:
         processed = False
         while True:
             # wait without retaining a database session
             await asyncio.sleep(scheduled.wait_seconds)
 
-            claimed = await asyncio.to_thread(self.__claim, scheduled)
-            if claimed is None:
-                return processed
-
+            claimed: ClaimedChatMessageBurst | None = None
+            claim_task = asyncio.create_task(asyncio.to_thread(self.__claim, scheduled))
             try:
-                processed = await asyncio.to_thread(self.__process_claimed_burst, claimed) or processed
+                claimed = await asyncio.shield(claim_task)
+                if claimed is None:
+                    return processed
+
+                # renew the processing lease periodically so long-running tasks are not falsely reclaimed
+                async def renew_lease() -> None:
+                    nonlocal claimed
+                    while claimed is not None:
+                        await asyncio.sleep(LEASE_HEARTBEAT_INTERVAL_S)
+                        refreshed = await asyncio.to_thread(self.__renew_lease, claimed)
+                        if refreshed is None:
+                            return
+                        claimed = refreshed
+
+                heartbeat_task = asyncio.create_task(renew_lease())
+                try:
+                    processed = await asyncio.to_thread(self.__process_claimed_burst, claimed) or processed
+                finally:
+                    heartbeat_task.cancel()
+                    try:
+                        await heartbeat_task
+                    except BaseException:
+                        pass
             finally:
-                scheduled = await asyncio.to_thread(self.__finalize, claimed)
+                # collect an in-flight claim if cancelled mid-claim so its lock is still released
+                if claimed is None:
+                    if not claim_task.done():
+                        try:
+                            claimed = await asyncio.shield(claim_task)
+                        except BaseException:
+                            pass
+                    if (
+                        claimed is None
+                        and claim_task.done()
+                        and not claim_task.cancelled()
+                        and claim_task.exception() is None
+                    ):
+                        claimed = claim_task.result()
+                # shield finalization against repeated cancellations during pod shutdown
+                if claimed is not None:
+                    finalize_task = asyncio.create_task(asyncio.to_thread(self.__finalize, claimed))
+                    try:
+                        scheduled = await asyncio.shield(finalize_task)
+                    except asyncio.CancelledError:
+                        await asyncio.shield(finalize_task)
+                        raise
             if scheduled is None:
                 return processed
 
@@ -337,10 +380,14 @@ class MessageBurstService:
 
     def __claim(self, scheduled: ScheduledChatMessageBurst) -> ClaimedChatMessageBurst | None:
         with self.__di.new_session() as db:
-            claimed = self.__di.with_session(db).chat_message_burst_repo.claim(scheduled)
+            claimed = self.__di.with_session(db).chat_message_burst_repo.claim(scheduled, stale_after_s = STALE_PROCESSING_TIMEOUT_S)  # ruff: ignore[line-too-long]
             if claimed is None:
                 log.w(f"Burst claim returned None for chat {scheduled.chat_id}, author {scheduled.author_id}, count {scheduled.message_count} — may be superseded or stuck")  # ruff: ignore[line-too-long]
             return claimed
+
+    def __renew_lease(self, claimed: ClaimedChatMessageBurst) -> ClaimedChatMessageBurst | None:
+        with self.__di.new_session() as db:
+            return self.__di.with_session(db).chat_message_burst_repo.renew_processing_lease(claimed)
 
     def __finalize(self, claimed: ClaimedChatMessageBurst) -> ScheduledChatMessageBurst | None:
         with self.__di.new_session() as db:
