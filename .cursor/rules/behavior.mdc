@@ -56,7 +56,7 @@ The test: Every changed line should trace directly to the user's request.
 
 Transform tasks into verifiable goals:
 - "Add validation" -> "Write tests for invalid inputs, then make them pass"
-- "Fix the bug" -> "Write a test that reproduces it, then make it pass"
+- "Fix the bug" -> "When discussing or fixing a bug, consider proving it first with a failing test that the fix then turns green; bring it up if you're unsure how or whether to test it"
 - "Refactor X" -> "Ensure tests pass before and after"
 
 For multi-step tasks, a brief inline checklist is enough:
@@ -81,4 +81,4 @@ Weak criteria ("make it work") require constant clarification.
 
 # Code Style
 
-By default, follow the language's best practices. Don't include comments unless they are really necessary to understand complex code blocks. Avoid TODOs and FIXMEs in code. Avoid adding comments and docstrings in general — it's better to write clear code; add some only if it's really confusing to the reader. Remove all indentation on empty lines, and always have a blank line at the end of the file.
+By default, follow the language's best practices. Clear, readable code is always preferred over comments; you may leave concise inline comments to clarify genuinely complex functions or long blocks. Avoid TODOs and FIXMEs in code. Remove all indentation on empty lines, and always have a blank line at the end of the file.
