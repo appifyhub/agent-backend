@@ -51,7 +51,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.cleanup_message_retention_days, 30)
         self.assertEqual(config.cleanup_price_alert_staleness_days, 360)
         self.assertEqual(config.cleanup_sponsorship_staleness_days, 30)
-        self.assertEqual(config.github_issues_repo, "appifyhub/agent-backend")
+        self.assertEqual(config.github_issues_repo, "appifyhub/abot-backend")
         self.assertEqual(config.issue_templates_abs_path, ".github/ISSUE_TEMPLATE")
         self.assertEqual(config.jwt_expires_in_minutes, 30)
         self.assertEqual(config.backoffice_url_base, "http://localhost:5173")
