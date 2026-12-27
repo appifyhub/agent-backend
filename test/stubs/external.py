@@ -796,4 +796,4 @@ def stock_quote_error_response(code: int = 500, message: str = "Price unavailabl
 
 
 def github_issue_response(**overrides: Any) -> dict[str, Any]:
-    return {"html_url": "https://github.com/appifyhub/agent-backend/issues/123"} | overrides
+    return {"html_url": "https://github.com/appifyhub/abot-backend/issues/123"} | overrides
