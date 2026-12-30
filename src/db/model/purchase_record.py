@@ -15,6 +15,7 @@ class PurchaseRecordDB(BaseModel):
     sale_id = Column(String, nullable = False, unique = True)
     sale_timestamp = Column(DateTime, nullable = False)
     price = Column(Integer, nullable = False)
+    tax_cents = Column(Integer, nullable = False, default = 0)
     product_id = Column(String, nullable = False)
     product_name = Column(String, nullable = False)
     product_permalink = Column(String, nullable = False)
