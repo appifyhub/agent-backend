@@ -62,11 +62,13 @@ class PurchaseRecordRepositoryTest(unittest.TestCase):
             user_id = self.user.id,
             sale_id = "sale-unique-123",
             price = 2000,
+            tax_cents = 167,
         )
         updated = self.repo.save(new_record)
 
         self.assertEqual(updated.sale_id, "sale-unique-123")
         self.assertEqual(updated.price, 2000)
+        self.assertEqual(updated.tax_cents, 167)
 
     def test_get_by_user_pagination_limit(self):
         for _ in range(3):
@@ -253,6 +255,28 @@ class PurchaseRecordRepositoryTest(unittest.TestCase):
         product_ids = [p.id for p in stats.all_products_used]
         self.assertIn("product-A", product_ids)
         self.assertIn("product-B", product_ids)
+
+    def test_get_aggregates_by_user_subtracts_tax_cents(self):
+        self.repo.save(
+            stubs.domain.purchase_record(
+                id = uuid4(),
+                user_id = self.user.id,
+                sale_id = f"sale-{uuid4().hex[:8]}",
+                product_id = "product-A",
+                price = 1000,
+                tax_cents = 167,
+                gumroad_fee = 110,
+                affiliate_credit_amount_cents = 50,
+            ),
+        )
+
+        stats = self.repo.get_aggregates_by_user(self.user.id)
+
+        self.assertEqual(stats.total_purchase_count, 1)
+        self.assertEqual(stats.total_cost_cents, 1000)
+        self.assertEqual(stats.total_net_cost_cents, 673)
+        self.assertEqual(stats.by_product["product-A"].total_cost_cents, 1000)
+        self.assertEqual(stats.by_product["product-A"].total_net_cost_cents, 673)
 
     def test_get_aggregates_by_user_empty(self):
         stats = self.repo.get_aggregates_by_user(self.user.id)

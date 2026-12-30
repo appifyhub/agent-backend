@@ -228,6 +228,7 @@ def gumroad_ping_payload(**overrides: Any) -> GumroadPingPayload:
         "sale_id": "sale-456",
         "sale_timestamp": "2024-01-01T00:00:00Z",
         "price": 1_000,
+        "tax_cents": 0,
         "product_id": "product-789",
         "product_name": "Test Product",
         "product_permalink": "https://example.com/product",

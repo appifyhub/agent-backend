@@ -11,6 +11,7 @@ class PurchaseRecord:
     sale_id: str
     sale_timestamp: datetime
     price: int
+    tax_cents: int = 0
     product_id: str
     product_name: str
     product_permalink: str

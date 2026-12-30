@@ -434,6 +434,7 @@ def purchase_record(**overrides: Any) -> PurchaseRecord:
         "sale_id": "sale-456",
         "sale_timestamp": datetime(2026, 1, 15, 12, 0, tzinfo = timezone.utc),
         "price": 1_000,
+        "tax_cents": 0,
         "product_id": "product-123",
         "product_name": "Test Product",
         "product_permalink": "https://example.com/products/test-product",

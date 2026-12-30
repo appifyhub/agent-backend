@@ -18,6 +18,7 @@ class PurchaseRecordMapperTest(unittest.TestCase):
 
     def test_domain_to_db(self):
         domain_record = stubs.domain.purchase_record(
+            tax_cents = 167,
             url_params = {"user_id": "test-user"},
             custom_fields = {"field1": "value1"},
         )
@@ -30,6 +31,7 @@ class PurchaseRecordMapperTest(unittest.TestCase):
         self.assertEqual(db_obj.sale_id, domain_record.sale_id)
         self.assertEqual(db_obj.sale_timestamp, domain_record.sale_timestamp)
         self.assertEqual(db_obj.price, domain_record.price)
+        self.assertEqual(db_obj.tax_cents, domain_record.tax_cents)
         self.assertEqual(db_obj.product_id, domain_record.product_id)
         self.assertEqual(db_obj.product_name, domain_record.product_name)
         self.assertEqual(db_obj.product_permalink, domain_record.product_permalink)
@@ -47,6 +49,7 @@ class PurchaseRecordMapperTest(unittest.TestCase):
 
     def test_db_to_domain(self):
         db_record = stubs.db.purchase_record_db(
+            tax_cents = 167,
             url_params = {"user_id": "test-user"},
             custom_fields = {"field1": "value1"},
         )
@@ -59,6 +62,7 @@ class PurchaseRecordMapperTest(unittest.TestCase):
         self.assertEqual(domain_obj.sale_id, db_record.sale_id)
         self.assertEqual(domain_obj.sale_timestamp, db_record.sale_timestamp)
         self.assertEqual(domain_obj.price, db_record.price)
+        self.assertEqual(domain_obj.tax_cents, db_record.tax_cents)
         self.assertEqual(domain_obj.product_id, db_record.product_id)
         self.assertEqual(domain_obj.product_name, db_record.product_name)
         self.assertEqual(domain_obj.product_permalink, db_record.product_permalink)
