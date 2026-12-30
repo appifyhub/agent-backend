@@ -1,6 +1,6 @@
 from typing import Any
 
-from pydantic import BaseModel, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
 
 class GumroadPingPayload(BaseModel):
@@ -8,6 +8,7 @@ class GumroadPingPayload(BaseModel):
     sale_id: str
     sale_timestamp: str
     price: int
+    tax_cents: int = 0
     product_id: str
     product_name: str
     product_permalink: str
@@ -16,7 +17,7 @@ class GumroadPingPayload(BaseModel):
     quantity: int
     gumroad_fee: int = 0
     affiliate_credit_amount_cents: int = 0
-    discover_fee_charge: bool = False
+    discover_fee_charge: bool = Field(default = False, validation_alias = AliasChoices("discover_fee_charged", "discover_fee_charge"))  # ruff: ignore[line-too-long]
     url_params: dict | None = None
     custom_fields: dict | None = None
     test: bool = False
@@ -39,12 +40,20 @@ class GumroadPingPayload(BaseModel):
     @field_validator(
         "price",
         "quantity",
+        mode = "before",
+    )
+    @classmethod
+    def coerce_int(cls, v: Any) -> int:
+        return int(v)
+
+    @field_validator(
+        "tax_cents",
         "gumroad_fee",
         "affiliate_credit_amount_cents",
         mode = "before",
     )
     @classmethod
-    def coerce_int(cls, v: Any) -> int:
-        if isinstance(v, str):
-            return int(v)
+    def coerce_optional_int(cls, v: Any) -> int:
+        if v is None or v == "":
+            return 0
         return int(v)

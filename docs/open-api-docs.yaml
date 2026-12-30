@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: Abot's REST API
   description: The user-facing parts of Abot's REST API service
-  version: 5.47.3
+  version: 5.48.0
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -2371,7 +2371,11 @@ components:
         price:
           type: integer
           nullable: false
-          description: Purchase price in cents
+          description: Tax-inclusive purchase price paid by the buyer in USD cents
+        tax_cents:
+          type: integer
+          nullable: false
+          description: Tax collected on the purchase in USD cents
         product_id:
           type: string
           nullable: false
@@ -2434,6 +2438,7 @@ components:
         - sale_id
         - sale_timestamp
         - price
+        - tax_cents
         - product_id
         - product_name
         - product_permalink
@@ -2456,11 +2461,11 @@ components:
         total_cost_cents:
           type: integer
           nullable: false
-          description: Total revenue in cents for all purchases
+          description: Total tax-inclusive amount paid in USD cents across non-refunded purchases
         total_net_cost_cents:
           type: integer
           nullable: false
-          description: Total net revenue in cents (after Gumroad fees and affiliate credits)
+          description: Total net revenue in USD cents (after tax, Gumroad fees, and affiliate credits)
         by_product:
           type: object
           nullable: false
@@ -2490,11 +2495,11 @@ components:
         total_cost_cents:
           type: integer
           nullable: false
-          description: Total revenue in cents
+          description: Total tax-inclusive amount paid in USD cents
         total_net_cost_cents:
           type: integer
           nullable: false
-          description: Total net revenue in cents (after fees)
+          description: Total net revenue in USD cents (after tax, Gumroad fees, and affiliate credits)
       required:
         - record_count
         - total_cost_cents

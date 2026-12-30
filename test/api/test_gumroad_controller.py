@@ -77,3 +77,21 @@ class GumroadControllerTest(TestCase):
         self.assertIn("wrong-seller", str(context.exception))
         self.assertEqual(context.exception.error_code, UNAUTHORIZED_SELLER)
         self.assertEqual(self.di.purchase_service.get_by_user(self.user.id), [])
+
+    def test_handle_ping_accepts_discover_fee_charged_and_empty_tax(self):
+        self.addCleanup(setattr, config, "gumroad_seller_id_check", config.gumroad_seller_id_check)
+        config.gumroad_seller_id_check = False
+        payload = stubs.api.gumroad_ping_payload(
+            price = "1000",
+            tax_cents = "",
+            discover_fee_charged = "true",
+            url_params = {"user_id": self.user.id.hex},
+        )
+
+        self.controller.handle_ping(payload)
+
+        records = self.di.purchase_service.get_by_user(self.user.id)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].price, 1000)
+        self.assertEqual(records[0].tax_cents, 0)
+        self.assertTrue(records[0].discover_fee_charge)

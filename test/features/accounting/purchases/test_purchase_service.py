@@ -51,6 +51,34 @@ class PurchaseServiceTest(TestCase):
         self.assertIsInstance(record, PurchaseRecord)
         self.assertEqual(record.sale_id, "sale-123")
         self.assertEqual(record.price, payload.price)
+        self.assertEqual(record.tax_cents, payload.tax_cents)
+
+    def test_record_purchase_adds_tax_cents_to_price(self):
+        tax_on_top = self.service.record_purchase(
+            stubs.api.gumroad_ping_payload(
+                sale_id = "sale-us-tax",
+                product_id = KNOWN_PRODUCT_ID,
+                price = 1000,
+                tax_cents = 125,
+                url_params = {"user_id": str(self.user.id)},
+            ),
+        )
+        tax_included = self.service.record_purchase(
+            stubs.api.gumroad_ping_payload(
+                sale_id = "sale-eu-vat",
+                product_id = KNOWN_PRODUCT_ID,
+                price = 833,
+                tax_cents = 167,
+                url_params = {"user_id": str(self.user.id)},
+            ),
+        )
+
+        assert tax_on_top is not None
+        assert tax_included is not None
+        self.assertEqual(tax_on_top.price, 1125)
+        self.assertEqual(tax_on_top.tax_cents, 125)
+        self.assertEqual(tax_included.price, 1000)
+        self.assertEqual(tax_included.tax_cents, 167)
 
     def test_record_purchase_ignores_unknown_product(self):
         unknown_product_id = "UNKNOWN_PRODUCT"
@@ -242,6 +270,8 @@ class PurchaseServiceTest(TestCase):
     def test_record_purchase_deducts_credits_on_refund(self):
         payload = stubs.api.gumroad_ping_payload(
             product_id = KNOWN_PRODUCT_ID,
+            price = 833,
+            tax_cents = 167,
             url_params = {"user_id": str(self.user.id)},
         )
         purchased = self.service.record_purchase(payload)
@@ -250,6 +280,8 @@ class PurchaseServiceTest(TestCase):
         refunded = self.service.record_purchase(payload.model_copy(update = {"refunded": True}))
 
         self.assertEqual(refunded.id, purchased.id)
+        self.assertEqual(refunded.price, 1000)
+        self.assertEqual(refunded.tax_cents, 167)
         self.assertTrue(refunded.refunded)
         self.assertEqual(self.service.get_by_user(self.user.id), [refunded])
         self.assertEqual(self.di.user_repo.get(self.user.id), self.user)
