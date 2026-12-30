@@ -51,6 +51,7 @@ class PurchaseRecordRepository:
             existing.seller_id = record.seller_id
             existing.sale_timestamp = record.sale_timestamp
             existing.price = record.price
+            existing.tax_cents = record.tax_cents
             existing.product_id = record.product_id
             existing.product_name = record.product_name
             existing.product_permalink = record.product_permalink
@@ -128,6 +129,7 @@ class PurchaseRecordRepository:
         net_cost_query = self._db.query(
             func.sum(
                 filtered_subquery.c.price
+                - filtered_subquery.c.tax_cents
                 - filtered_subquery.c.gumroad_fee
                 - filtered_subquery.c.affiliate_credit_amount_cents,
             ),
@@ -141,6 +143,7 @@ class PurchaseRecordRepository:
             func.sum(filtered_subquery.c.price).label("total_cost"),
             func.sum(
                 filtered_subquery.c.price
+                - filtered_subquery.c.tax_cents
                 - filtered_subquery.c.gumroad_fee
                 - filtered_subquery.c.affiliate_credit_amount_cents,
             ).label("total_net_cost"),

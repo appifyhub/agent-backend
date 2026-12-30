@@ -130,16 +130,16 @@ class PurchasesControllerTest(TestCase):
         self.assertEqual(context.exception.error_code, NOT_TARGET_USER)
 
     def test_fetch_purchase_aggregates_excludes_refunded(self):
-        self.di.purchase_record_repo.save(stubs.domain.purchase_record())
+        self.di.purchase_record_repo.save(stubs.domain.purchase_record(tax_cents = 167))
         self.di.purchase_record_repo.save(stubs.domain.purchase_record(
-            id = uuid4(), sale_id = "refunded-sale", license_key = "REFUNDED-LICENSE", refunded = True,
+            id = uuid4(), sale_id = "refunded-sale", license_key = "REFUNDED-LICENSE", tax_cents = 167, refunded = True,
         ))
 
         result = self.controller.fetch_purchase_aggregates(self.user.id.hex)
 
         self.assertEqual(result.total_purchase_count, 1)
         self.assertEqual(result.total_cost_cents, 1000)
-        self.assertEqual(result.total_net_cost_cents, 850)
+        self.assertEqual(result.total_net_cost_cents, 683)
 
     def test_bind_license_key_success(self):
         record = self.di.purchase_record_repo.save(stubs.domain.purchase_record(user_id = None))
